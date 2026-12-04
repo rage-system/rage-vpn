@@ -1238,6 +1238,8 @@ class Settings(BaseSettings):
     ETOPLATEZHI_CARD_ENABLED: bool = False
     ETOPLATEZHI_CARD_DISPLAY_NAME: str = 'Карта (Etoplatezhi)'
 
+    RAGE_CHAT_NAVIGATION: bool = False
+    RAGE_CLIENT_IMPORT_ENABLED: bool = False
     MAIN_MENU_MODE: str = 'default'  # 'default' | 'cabinet'
     # Rich-меню (Bot API 10.1): заголовки, таблица подписок, details-блоки, tg-time.
     # Требует telegram-bot-api с Bot API 10.1+; при недоступности бот сам откатывается

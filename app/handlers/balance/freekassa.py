@@ -109,7 +109,7 @@ async def _create_freekassa_payment_and_respond(
                     text=texts.t(
                         'PAY_BUTTON',
                         '💳 Оплатить {amount}₽',
-                    ).format(amount=f'{amount_rub:.0f}'),
+                    ).format(amount=f'{amount_rub:.2f}'.rstrip('0').rstrip('.').replace('.', ',')),
                     url=payment_url,
                 )
             ],
@@ -122,6 +122,11 @@ async def _create_freekassa_payment_and_respond(
         ]
     )
 
+    if settings.RAGE_CHAT_NAVIGATION:
+        keyboard.inline_keyboard.insert(
+            -1,
+            [InlineKeyboardButton(text='Проверить оплату', callback_data=f'rage:payment:{result["local_payment_id"]}')],
+        )
     response_text = texts.t(
         'FREEKASSA_PAYMENT_CREATED',
         '💳 <b>Оплата через {name}</b>\n\n'
@@ -129,6 +134,11 @@ async def _create_freekassa_payment_and_respond(
         'Нажмите кнопку ниже для оплаты.\n'
         'После успешной оплаты баланс будет пополнен автоматически.',
     ).format(name=html.escape(display_name), amount=f'{amount_rub:.2f}')
+
+    if settings.RAGE_CHAT_NAVIGATION and not payment_url:
+        # Keep the existing local invoice available for reconciliation.
+        keyboard.inline_keyboard.pop(0)
+        response_text = 'Счёт создан, но ссылка для оплаты пока недоступна. Проверьте состояние счёта.'
 
     if edit_message:
         await message_or_callback.edit_text(

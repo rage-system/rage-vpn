@@ -1926,7 +1926,25 @@ async def update_subscription_autopay(
     return subscription
 
 
-async def deactivate_subscription(db: AsyncSession, subscription: Subscription, *, commit: bool = True) -> Subscription:
+def can_resume_after_channel_check(subscription: Subscription) -> bool:
+    """An imported disable can pre-date the bot and has no implicit channel consent."""
+    identity = getattr(subscription, 'imported_panel_identity', None)
+    if identity is None:
+        return True
+    return (
+        isinstance(identity, dict)
+        and identity.get('disabled_by_channel') is True
+        and subscription.traffic_accounting_mode not in ('managed', 'migrating')
+        and bool(subscription.end_date and subscription.end_date > datetime.now(UTC))
+    )
+
+
+async def deactivate_subscription(
+    db: AsyncSession, subscription: Subscription, *, commit: bool = True, by_channel: bool = False
+) -> Subscription:
+    identity = getattr(subscription, 'imported_panel_identity', None)
+    if isinstance(identity, dict):
+        subscription.imported_panel_identity = {**identity, 'disabled_by_channel': by_channel}
     subscription.status = SubscriptionStatus.DISABLED.value
     subscription.updated_at = datetime.now(UTC)
 
@@ -1995,6 +2013,9 @@ async def reactivate_subscription(db: AsyncSession, subscription: Subscription, 
     if not subscription.end_date or subscription.end_date <= now:
         return subscription
 
+    identity = getattr(subscription, 'imported_panel_identity', None)
+    if isinstance(identity, dict) and 'disabled_by_channel' in identity:
+        subscription.imported_panel_identity = {k: v for k, v in identity.items() if k != 'disabled_by_channel'}
     old_status = subscription.status
     subscription.status = SubscriptionStatus.ACTIVE.value
     subscription.updated_at = now

@@ -888,6 +888,8 @@ async def _bind_tariff_purchase_keyboard(
     custom_traffic_gb=None,
     fixed=False,
     subscription=None,
+    checkout_id=None,
+    confirmed_total=None,
 ):
     """Give each freshly displayed purchase intent its own durable identity."""
     from app.services.subscription_auto_purchase_service import _saved_tariff_checkout_external_id
@@ -905,8 +907,10 @@ async def _bind_tariff_purchase_keyboard(
         'period_days': period,
         'subscription_id': subscription.id if subscription else None,
         'custom_traffic_gb': custom_traffic_gb if tariff.can_purchase_custom_traffic() else None,
-        'tariff_checkout_id': str(uuid4()),
+        'tariff_checkout_id': checkout_id or str(uuid4()),
     }
+    if confirmed_total is not None:
+        cart['confirmed_total_kopeks'] = confirmed_total
     devices, selected = await _purchase_device_selection(tariff, subscription, state)
     if selected is not None:
         from types import SimpleNamespace
@@ -1875,6 +1879,20 @@ async def _confirm_tariff_checkout(callback, state, db_user, db, tariff, period)
         )
     )
     if payment is None:
+        if settings.RAGE_CHAT_NAVIGATION:
+            from app.handlers.rage.screens import Screen, back, button, support
+
+            screen = Screen(
+                'Заказ не подтверждён. Проверьте историю операций и актуальную стоимость.',
+                [
+                    [button('История операций', 'balance_history')],
+                    [button('Посмотреть тарифы', 'acct:renew')],
+                    [support()],
+                    back(),
+                ],
+            )
+            await callback.message.edit_text(screen.text, reply_markup=screen.markup)
+            return True
         await callback.message.edit_text(
             texts.t('TARIFF_PURCHASE_ERROR', '❌ Произошла ошибка при оформлении подписки')
         )
@@ -1906,6 +1924,12 @@ async def _confirm_tariff_checkout(callback, state, db_user, db, tariff, period)
         else subscription.traffic_limit_gb,
         target_subscription_id=subscription.id,
     )
+    if settings.RAGE_CHAT_NAVIGATION and not settings.is_multi_tariff_enabled():
+        from app.handlers.rage.screens import purchase_receipt
+
+        receipt = purchase_receipt(subscription, tariff, payment, period)
+        await callback.message.edit_text(receipt.text, reply_markup=receipt.markup, parse_mode='HTML')
+        return True
     await callback.message.edit_text(
         texts.t(
             'TARIFF_PURCHASE_SUCCESS',
@@ -2131,6 +2155,7 @@ async def select_tariff_period(
 
     traffic = format_traffic(tariff.traffic_limit_gb, language=texts.language)
 
+    checkout_id = str(uuid4())
     confirm_keyboard = await _bind_tariff_purchase_keyboard(
         get_tariff_confirm_keyboard(tariff_id, period, db_user.language),
         tariff=tariff,
@@ -2140,6 +2165,8 @@ async def select_tariff_period(
         state=state,
         fixed=True,
         subscription=_existing_sub,
+        checkout_id=checkout_id,
+        confirmed_total=final_price if settings.RAGE_CHAT_NAVIGATION else None,
     )
     if user_balance >= final_price:
         # Показываем подтверждение
@@ -2179,9 +2206,17 @@ async def select_tariff_period(
         missing = final_price - user_balance
 
         # Сохраняем данные корзины для автопокупки после пополнения
+        checkout = (await state.get_data()).get('restored_tariff_checkout') or {}
+        bound_cart = checkout.get('cart') or {}
+        if bound_cart.get('tariff_checkout_id') != checkout_id:
+            await callback.answer(
+                texts.t('TARIFF_PURCHASE_CONFIRMATION_EXPIRED', 'Подтверждение устарело. Выберите тариф заново.'),
+                show_alert=True,
+            )
+            return
         cart_data = {
             'cart_mode': 'tariff_purchase',
-            'tariff_checkout_id': (await state.get_data())['restored_tariff_checkout']['cart']['tariff_checkout_id'],
+            'tariff_checkout_id': checkout_id,
             'tariff_id': tariff_id,
             'period_days': period,
             'total_price': final_price,
@@ -2196,12 +2231,13 @@ async def select_tariff_period(
             'discount_percent': discount_percent,
             'subscription_id': _existing_sub.id if _existing_sub else None,
         }
-        bound_cart = (await state.get_data())['restored_tariff_checkout']['cart']
         for key in ('selected_device_limit', 'device_parameters', 'device_quote_terms', 'subscription_id'):
             if key in bound_cart:
                 cart_data[key] = bound_cart[key]
+        if settings.RAGE_CHAT_NAVIGATION:
+            cart_data['confirmed_total_kopeks'] = final_price
         saved = await user_cart_service.save_user_cart(db_user.id, cart_data)
-        if selected_devices is not None and not saved:
+        if (settings.RAGE_CHAT_NAVIGATION or selected_devices is not None) and not saved:
             await callback.answer(
                 texts.t(
                     'TARIFF_PURCHASE_CART_UNAVAILABLE',
@@ -2214,6 +2250,12 @@ async def select_tariff_period(
         insufficient_keyboard = get_tariff_insufficient_balance_keyboard(
             tariff_id, period, db_user.language, missing_kopeks=missing
         )
+        if settings.RAGE_CHAT_NAVIGATION:
+            insufficient_keyboard.inline_keyboard[-1] = [
+                InlineKeyboardButton(
+                    text='Отменить заказ', callback_data=f'rage:cancel_cart:{bound_cart["tariff_checkout_id"]}'
+                )
+            ]
         if selected_devices is not None:
             insufficient_keyboard = _without_device_incompatible_recurring(insufficient_keyboard)
             insufficient_keyboard.inline_keyboard[0:0] = [

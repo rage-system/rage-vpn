@@ -750,7 +750,7 @@ async def try_send_rich_main_menu(
     keyboard: InlineKeyboardMarkup,
 ) -> bool:
     """Отправляет главное меню rich-сообщением. False — показать классическое меню."""
-    if not is_rich_menu_enabled():
+    if settings.RAGE_CHAT_NAVIGATION or not is_rich_menu_enabled():
         return False
 
     try:
@@ -812,7 +812,7 @@ async def try_edit_rich_main_menu(
     keyboard: InlineKeyboardMarkup,
 ) -> bool:
     """Rich-аналог edit_or_answer_photo для callback-навигации. False — рисовать классику."""
-    if not is_rich_menu_enabled():
+    if settings.RAGE_CHAT_NAVIGATION or not is_rich_menu_enabled():
         return False
 
     message = callback.message

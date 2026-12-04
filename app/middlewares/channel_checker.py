@@ -11,7 +11,11 @@ from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 
 from app.config import settings
 from app.database.crud.campaign import get_campaign_by_start_parameter
-from app.database.crud.subscription import deactivate_subscription, reactivate_subscription
+from app.database.crud.subscription import (
+    can_resume_after_channel_check,
+    deactivate_subscription,
+    reactivate_subscription,
+)
 from app.database.crud.user import get_user_by_telegram_id
 from app.database.database import AsyncSessionLocal
 from app.database.models import SubscriptionStatus, UserStatus
@@ -489,7 +493,9 @@ class ChannelCheckerMiddleware(BaseMiddleware):
                 if not user or not subs:
                     return
 
-                active_subs = [s for s in subs if s.status == SubscriptionStatus.ACTIVE.value]
+                active_subs = [
+                    s for s in subs if s.status in (SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIAL.value)
+                ]
                 if not active_subs:
                     return
 
@@ -505,7 +511,7 @@ class ChannelCheckerMiddleware(BaseMiddleware):
                     if not should_disable:
                         continue
 
-                    await deactivate_subscription(db, subscription)
+                    await deactivate_subscription(db, subscription, by_channel=True)
                     deactivated_subs.append(subscription)
                     sub_type = 'trial' if subscription.is_trial else 'paid'
                     logger.info(
@@ -591,7 +597,8 @@ class ChannelCheckerMiddleware(BaseMiddleware):
                 disabled_subs = [
                     s
                     for s in subs
-                    if s.status == SubscriptionStatus.DISABLED.value
+                    if can_resume_after_channel_check(s)
+                    and s.status == SubscriptionStatus.DISABLED.value
                     and (not s.end_date or s.end_date > datetime.now(UTC))
                 ]
                 if not disabled_subs:

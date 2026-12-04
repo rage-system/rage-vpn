@@ -166,8 +166,8 @@ async def get_current_devices_count(db_user: User, subscription=None) -> str:
             devices_info = await api.get_user_devices(panel_user_id)
 
             if isinstance(devices_info, dict):
-                total_devices = devices_info.get('total', 0)
-                return str(total_devices)
+                total_devices = devices_info.get('total')
+                return str(total_devices) if isinstance(total_devices, int) and total_devices >= 0 else '—'
             return '—'
 
     except Exception as e:

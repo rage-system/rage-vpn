@@ -32,8 +32,11 @@ def build_menu(language: str, *, admin: bool = False) -> list[BotCommand]:
     language = 'ua' if language == 'uk' else language
     texts = get_texts(language)
     count = len(_COMMANDS) if admin else 2
+    entries = list(zip(_COMMANDS[:count], _FALLBACK_DESCRIPTIONS[:count], strict=True))
+    if settings.RAGE_CHAT_NAVIGATION and not admin:
+        entries[1:1] = [('menu', 'Открыть меню'), ('help', 'О сервисе Rage VPN'), ('cancel', 'Отменить ввод')]
     commands = []
-    for name, fallback in zip(_COMMANDS[:count], _FALLBACK_DESCRIPTIONS[:count], strict=True):
+    for name, fallback in entries:
         description = texts.get(f'BOT_COMMAND_{name.upper()}', fallback)
         if not isinstance(description, str) or not 1 <= len(description.strip()) <= 256:
             description = fallback

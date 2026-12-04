@@ -186,6 +186,10 @@ async def setup_bot() -> tuple[Bot, Dispatcher]:
     dp.callback_query.middleware(SubscriptionStatusMiddleware())
     dp.pre_checkout_query.middleware(SubscriptionStatusMiddleware())
     support.register_command_handlers(dp)
+    if settings.RAGE_CHAT_NAVIGATION:
+        from app.handlers.rage import navigation
+
+        navigation.register_handlers(dp)
     start.register_handlers(dp)
     menu.register_handlers(dp)
     subscription.register_handlers(dp)

@@ -18,7 +18,11 @@ from app.database.crud.campaign import (
     get_campaign_by_id,
     get_campaign_by_start_parameter,
 )
-from app.database.crud.subscription import decrement_subscription_server_counts
+from app.database.crud.subscription import (
+    can_resume_after_channel_check,
+    decrement_subscription_server_counts,
+    reactivate_subscription,
+)
 from app.database.crud.user import (
     create_user_no_commit,
     emit_user_created_event,
@@ -95,6 +99,8 @@ logger = structlog.get_logger(__name__)
 
 def _within_retroactive_referral_window(user) -> bool:
     """Разрешить только гонку создания аккаунта Mini App с обработкой /start."""
+    if settings.RAGE_CHAT_NAVIGATION:
+        return False
     created_at = getattr(user, 'created_at', None)
     if created_at is None:
         return False
@@ -133,6 +139,9 @@ async def _evaluate_telegram_registration_access(
     lock_limited: bool,
     identity_user_id: int | None = None,
 ) -> RegistrationAccessDecision:
+    if settings.RAGE_CHAT_NAVIGATION and getattr(existing_user, 'status', None) == UserStatus.DELETED.value:
+        # Legacy accounts must not be re-created by deleting payment history on /start.
+        return RegistrationAccessDecision(False, RegistrationAccessReason.BLOCKED)
     identity = VerifiedRegistrationIdentity(
         user_id=identity_user_id if identity_user_id is not None else getattr(existing_user, 'id', None),
         telegram_id=telegram_user.id,
@@ -1404,7 +1413,7 @@ async def cmd_start(message: types.Message, state: FSMContext, db: AsyncSession,
     # Keitaro/affiliate click ID rides on /start as `{campaign}_subid_{click_id}`
     # (64 chars total). Pull the click_id into FSM state and continue campaign
     # lookup with the bare campaign portion.
-    if start_parameter:
+    if start_parameter and not (settings.RAGE_CHAT_NAVIGATION and start_parameter.startswith(('ref_', 'ad_'))):
         campaign_part, subid_from_link = _split_start_param_subid(start_parameter)
         if subid_from_link:
             start_parameter = campaign_part
@@ -1460,17 +1469,24 @@ async def cmd_start(message: types.Message, state: FSMContext, db: AsyncSession,
                     campaign_id=campaign.id,
                     campaign_name=campaign.name,
                 )
-        else:
+        elif not (settings.RAGE_CHAT_NAVIGATION and start_parameter.startswith('ad_')):
             referral_code = start_parameter
-            logger.info('🔎 Найден реферальный код', referral_code=referral_code)
 
     if referral_code:
-        await state.update_data(referral_code=referral_code)
         try:
             referrer = await get_user_by_referral_code(db, referral_code)
         except Exception as exc:
-            logger.warning('Failed to resolve referral code at /start', referral_code=referral_code, error=exc)
+            logger.warning('Failed to resolve referral code at /start', error_type=type(exc).__name__)
             referrer = None
+        else:
+            if settings.RAGE_CHAT_NAVIGATION and not referrer and not referral_code.startswith('ref_'):
+                from app.utils.promo_rate_limiter import validate_promo_format
+
+                if validate_promo_format(referral_code):
+                    await state.update_data(rage_start_promo=referral_code)
+                    referral_code = None
+        if referral_code:
+            await state.update_data(referral_code=referral_code)
 
         if referrer and referrer.telegram_id != message.from_user.id:
             if not db_user:
@@ -1608,6 +1624,10 @@ async def cmd_start(message: types.Message, state: FSMContext, db: AsyncSession,
         if user:
             await _activate_pending_gift_after_registration(db, state, user, message.answer)
             await _redeem_pending_coupon(db, state, user, message.answer)
+            if settings.RAGE_CHAT_NAVIGATION:
+                from app.handlers.promocode import redeem_start_promo
+
+                await redeem_start_promo(message, user, state, db)
             await _activate_pending_trial(db, state, user, message.answer, message.bot)
             await _persist_pending_subid_after_registration(db, state, user)
             await state.update_data(
@@ -2524,6 +2544,10 @@ async def complete_registration_from_callback(callback: types.CallbackQuery, sta
     # Auto-activate pending gift/coupon for newly registered user (before state.clear() wipes the tokens)
     await _activate_pending_gift_after_registration(db, state, user, callback.message.answer)
     await _redeem_pending_coupon(db, state, user, callback.message.answer)
+    if settings.RAGE_CHAT_NAVIGATION:
+        from app.handlers.promocode import redeem_start_promo
+
+        await redeem_start_promo(callback.message, user, state, db)
     await _persist_pending_subid_after_registration(db, state, user)
     # Gift/coupon may have just created a subscription — reload it, otherwise the
     # stale empty list below offers the trial on top of the granted subscription
@@ -2549,7 +2573,7 @@ async def complete_registration_from_callback(callback: types.CallbackQuery, sta
     offer_text = await get_welcome_text_for_user(db, callback.from_user)
     pinned_message = await get_active_pinned_message(db)
 
-    if offer_text:
+    if offer_text and not settings.RAGE_CHAT_NAVIGATION:
         try:
             if pinned_message and pinned_message.send_before_menu:
                 await _send_pinned_message(callback.bot, db, user, pinned_message)
@@ -2911,6 +2935,10 @@ async def complete_registration(message: types.Message, state: FSMContext, db: A
     # Auto-activate pending gift/coupon for newly registered user (before state.clear() wipes the tokens)
     await _activate_pending_gift_after_registration(db, state, user, message.answer)
     await _redeem_pending_coupon(db, state, user, message.answer)
+    if settings.RAGE_CHAT_NAVIGATION:
+        from app.handlers.promocode import redeem_start_promo
+
+        await redeem_start_promo(message, user, state, db)
     await _persist_pending_subid_after_registration(db, state, user)
     # Gift/coupon may have just created a subscription — reload it, otherwise the
     # stale empty list below offers the trial on top of the granted subscription
@@ -2936,7 +2964,7 @@ async def complete_registration(message: types.Message, state: FSMContext, db: A
     offer_text = await get_welcome_text_for_user(db, message.from_user)
     pinned_message = await get_active_pinned_message(db)
 
-    if offer_text:
+    if offer_text and not settings.RAGE_CHAT_NAVIGATION:
         try:
             # Если у пользователя уже есть подписка (например, от промокода), не предлагаем триал
             _subs = getattr(user, 'subscriptions', None) or []
@@ -3188,7 +3216,11 @@ async def required_sub_channel_check(
                             error=exc,
                         )
                 else:
-                    state_data['referral_code'] = pending_start_payload
+                    if settings.RAGE_CHAT_NAVIGATION and not pending_start_payload.startswith(('ref_', 'ad_')):
+                        referrer = await get_user_by_referral_code(db, pending_start_payload)
+                        state_data['referral_code' if referrer else 'rage_start_promo'] = pending_start_payload
+                    elif not (settings.RAGE_CHAT_NAVIGATION and pending_start_payload.startswith('ad_')):
+                        state_data['referral_code'] = pending_start_payload
                     logger.info(
                         '🎯 CHANNEL CHECK: Payload интерпретирован как реферальный код',
                         pending_start_payload=pending_start_payload,
@@ -3202,13 +3234,17 @@ async def required_sub_channel_check(
             await state.set_data(state_data)
 
         _subs = getattr(user, 'subscriptions', None) or [] if user else []
-        _restored = False
+        restored_trials = []
         for subscription in _subs:
-            if subscription.is_trial and subscription.status == SubscriptionStatus.DISABLED.value:
-                subscription.status = SubscriptionStatus.ACTIVE.value
-                subscription.updated_at = datetime.now(UTC)
-                _restored = True
-        if _restored:
+            if (
+                subscription.is_trial
+                and subscription.status == SubscriptionStatus.DISABLED.value
+                and can_resume_after_channel_check(subscription)
+            ):
+                await reactivate_subscription(db, subscription, commit=False)
+                if subscription.status == SubscriptionStatus.ACTIVE.value:
+                    restored_trials.append(subscription)
+        if restored_trials:
             await db.commit()
             logger.info(
                 '✅ Триальная подписка пользователя восстановлена после подтверждения подписки на канал',
@@ -3216,13 +3252,12 @@ async def required_sub_channel_check(
             )
             try:
                 subscription_service = SubscriptionService()
-                for sub in _subs:
-                    if sub.is_trial and sub.status == SubscriptionStatus.ACTIVE.value:
-                        panel_user_id = getattr(sub, 'remnawave_id', None) or user.remnawave_id
-                        if panel_user_id:
-                            await subscription_service.update_remnawave_user(db, sub)
-                        else:
-                            await subscription_service.create_remnawave_user(db, sub)
+                for sub in restored_trials:
+                    panel_user_id = getattr(sub, 'remnawave_id', None) or user.remnawave_id
+                    if panel_user_id:
+                        await subscription_service.update_remnawave_user(db, sub)
+                    else:
+                        await subscription_service.create_remnawave_user(db, sub)
             except Exception as api_error:
                 logger.error(
                     '❌ Ошибка обновления RemnaWave при восстановлении подписки пользователя',
@@ -3231,17 +3266,13 @@ async def required_sub_channel_check(
                 )
                 from app.services.remnawave_retry_queue import remnawave_retry_queue
 
-                for sub in _subs:
-                    if sub.is_trial and sub.status == SubscriptionStatus.ACTIVE.value:
-                        if hasattr(sub, 'id') and hasattr(sub, 'user_id'):
-                            remnawave_retry_queue.enqueue(
-                                subscription_id=sub.id,
-                                user_id=sub.user_id,
-                                action='update'
-                                if (getattr(sub, 'remnawave_id', None) or user.remnawave_id)
-                                else 'create',
-                            )
-
+                for sub in restored_trials:
+                    if hasattr(sub, 'id') and hasattr(sub, 'user_id'):
+                        remnawave_retry_queue.enqueue(
+                            subscription_id=sub.id,
+                            user_id=sub.user_id,
+                            action='update' if (getattr(sub, 'remnawave_id', None) or user.remnawave_id) else 'create',
+                        )
         await query.answer(
             texts.t('CHANNEL_SUBSCRIBE_THANKS', '✅ Спасибо за подписку'),
             show_alert=True,
@@ -3259,6 +3290,11 @@ async def required_sub_channel_check(
             logger.info('🗑️ CHANNEL CHECK: Redis payload удален после успешной проверки подписки')
 
         if user and user.status != UserStatus.DELETED.value:
+            if settings.RAGE_CHAT_NAVIGATION:
+                from app.handlers.promocode import redeem_start_promo
+
+                await redeem_start_promo(query.message, user, state, db)
+                await db.refresh(user, ['subscriptions'])
             # Uses primary subscription (multi-tariff compatible via property)
             has_active_subscription, subscription_is_active = _calculate_subscription_flags(user.subscription)
 

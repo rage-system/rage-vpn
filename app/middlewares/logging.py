@@ -6,6 +6,8 @@ import structlog
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from app.config import settings
+
 
 logger = structlog.get_logger(__name__)
 
@@ -20,7 +22,10 @@ class LoggingMiddleware(BaseMiddleware):
         start_time = monotonic()
 
         try:
-            if isinstance(event, Message) and event.from_user:
+            if settings.RAGE_CHAT_NAVIGATION:
+                # Messages may contain SBP details, private invite codes or subscription URLs.
+                logger.debug('Входящее событие Telegram', kind=type(event).__name__)
+            elif isinstance(event, Message) and event.from_user:
                 user_info = f'@{event.from_user.username}' if event.from_user.username else f'ID:{event.from_user.id}'
                 text = event.text or event.caption or '[медиа]'
                 logger.info('📩 Входящее сообщение', user_info=user_info, text=text)

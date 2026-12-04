@@ -1,3 +1,4 @@
+import re
 from urllib.parse import quote, urlparse, urlunparse
 
 import structlog
@@ -69,8 +70,22 @@ def get_display_subscription_link(subscription: Subscription | None) -> str | No
         return None
 
     identity = getattr(subscription, 'imported_panel_identity', None)
+    if settings.RAGE_CHAT_NAVIGATION:
+        code = subscription.remnawave_short_uuid
+        if subscription.actual_status not in {'trial', 'active'} or not re.fullmatch(
+            r'[A-Za-z0-9_-]{1,128}', code or ''
+        ):
+            return None
+        if identity is None:
+            return 'https://sub.vpnrage.ru/api/sub/' + code
+        if not isinstance(identity, dict):
+            return None
     if isinstance(identity, dict):
-        if not identity['delivery'] or subscription.remnawave_short_uuid != identity['short_uuid']:
+        if (
+            not identity.get('delivery')
+            or not identity.get('short_uuid')
+            or subscription.remnawave_short_uuid != identity['short_uuid']
+        ):
             return None
         return 'https://sub.vpnrage.ru/api/sub/' + identity['short_uuid']
     base_link = getattr(subscription, 'subscription_url', None)

@@ -1,7 +1,10 @@
 import hashlib
 import json
+import re
+from datetime import UTC, datetime, timedelta
 from html import escape as html_escape
 from pathlib import Path
+from secrets import token_hex
 
 import qrcode
 import structlog
@@ -20,6 +23,7 @@ from app.services.admin_notification_service import AdminNotificationService, No
 from app.services.referral_reward_service import format_reward_total
 from app.services.referral_withdrawal_service import referral_withdrawal_service
 from app.states import ReferralWithdrawalStates
+from app.utils.fsm_selection import mutate_fsm_if_current
 from app.utils.photo_message import edit_or_answer_photo
 from app.utils.user_utils import (
     get_detailed_referral_list,
@@ -752,6 +756,15 @@ async def show_withdrawal_info(callback: types.CallbackQuery, db_user: User, db:
 
     keyboard = []
 
+    if settings.RAGE_CHAT_NAVIGATION and stats['available_referral'] > 0:
+        from app.handlers.rage.screens import button, renewable
+
+        if renewable(db_user):
+            keyboard.append([button('Потратить на подписку', 'acct:renew')])
+            sub = db_user.subscription
+            if sub and sub.actual_status == 'active' and not sub.is_trial:
+                keyboard.append([button('Посмотреть устройства', 'devices')])
+
     if can_request:
         text += texts.t('REFERRAL_WITHDRAWAL_READY', '✅ Вы можете запросить вывод средств') + '\n'
         keyboard.append(
@@ -783,6 +796,26 @@ async def start_withdrawal_request(callback: types.CallbackQuery, db_user: User,
 
     available = wd_stats.get('available_total', 0) if wd_stats else 0
 
+    if settings.RAGE_CHAT_NAVIGATION and callback.data != 'rage_withdrawal_custom_amount':
+        await state.set_data({'withdrawal_amount': available})
+        await state.set_state(ReferralWithdrawalStates.waiting_for_payment_details)
+        await edit_or_answer_photo(
+            callback,
+            'Введите банк и номер СБП одной строкой: Банк +7XXXXXXXXXX.',
+            types.InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        types.InlineKeyboardButton(
+                            text='Выбрать другую сумму', callback_data='rage_withdrawal_custom_amount'
+                        )
+                    ],
+                    [types.InlineKeyboardButton(text=texts.CANCEL, callback_data='referral_withdrawal_cancel')],
+                ]
+            ),
+        )
+        await callback.answer()
+        return
+
     # Сохраняем доступный баланс в состоянии
     await state.update_data(available_balance=available)
     await state.set_state(ReferralWithdrawalStates.waiting_for_amount)
@@ -795,7 +828,7 @@ async def start_withdrawal_request(callback: types.CallbackQuery, db_user: User,
         inline_keyboard=[
             [
                 types.InlineKeyboardButton(
-                    text=texts.t('REFERRAL_WITHDRAWAL_ALL').format(amount=f'{available / 100:.0f}'),
+                    text=texts.t('REFERRAL_WITHDRAWAL_ALL').format(amount=f'{available / 100:.2f}'),
                     callback_data=f'referral_withdrawal_amount_{available}',
                 )
             ],
@@ -819,9 +852,11 @@ async def process_withdrawal_amount(message: types.Message, db_user: User, db: A
 
     try:
         # Парсим сумму (в рублях)
-        amount_text = message.text.strip().replace(',', '.').replace('₽', '').replace(' ', '')
-        amount_rubles = float(amount_text)
-        amount_kopeks = int(amount_rubles * 100)
+        amount_text = (message.text or '').strip().replace(',', '.').replace('₽', '').replace(' ', '')
+        if not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,2})?', amount_text):
+            raise ValueError('invalid amount')
+        rubles, _, fraction = amount_text.partition('.')
+        amount_kopeks = int(rubles) * 100 + int(fraction.ljust(2, '0'))
 
         if amount_kopeks <= 0:
             await message.answer(texts.t('REFERRAL_WITHDRAWAL_INVALID_AMOUNT', '❌ Введите положительную сумму'))
@@ -853,6 +888,8 @@ async def process_withdrawal_amount(message: types.Message, db_user: User, db: A
             '💳 Введите реквизиты для перевода:\n\nНапример:\n• СБП: +7 999 123-45-67 (Сбербанк)',
         )
 
+        if settings.RAGE_CHAT_NAVIGATION:
+            text = 'Введите банк и номер СБП одной строкой: Банк +7XXXXXXXXXX.'
         keyboard = types.InlineKeyboardMarkup(
             inline_keyboard=[
                 [
@@ -897,6 +934,8 @@ async def process_withdrawal_amount_callback(
         ]
     )
 
+    if settings.RAGE_CHAT_NAVIGATION:
+        text = 'Введите банк и номер СБП одной строкой: Банк +7XXXXXXXXXX.'
     await edit_or_answer_photo(callback, text, keyboard)
     await callback.answer()
 
@@ -906,26 +945,51 @@ async def process_payment_details(message: types.Message, db_user: User, db: Asy
     texts = get_texts(db_user.language)
     data = await state.get_data()
     amount_kopeks = data.get('withdrawal_amount', 0)
-    payment_details = message.text.strip()
-
-    if len(payment_details) < 10:
-        await message.answer(texts.t('REFERRAL_WITHDRAWAL_DETAILS_TOO_SHORT', '❌ Реквизиты слишком короткие'))
-        return
-
-    # Сохраняем реквизиты
-    await state.update_data(payment_details=payment_details)
-    await state.set_state(ReferralWithdrawalStates.confirming)
+    payment_details = (message.text or '').strip()
+    display_details = payment_details
+    confirm_action = 'referral_withdrawal_confirm'
+    if settings.RAGE_CHAT_NAVIGATION:
+        match = re.fullmatch(r'([^\d\n+]{2,80})\s*(\+7[0-9 ()-]{10,18})', payment_details)
+        if not match or len(re.sub(r'\D', '', match[2])) != 11:
+            await message.answer('Укажите название банка и номер СБП в формате +7XXXXXXXXXX.')
+            return
+        digits = re.sub(r'\D', '', match[2])
+        display_details = f'{match[1].strip()} · +7 ••• ••• {digits[-4:]}'
+        confirm_action += ':' + token_hex(8)
+        if not await mutate_fsm_if_current(
+            state,
+            ReferralWithdrawalStates.waiting_for_payment_details.state,
+            data,
+            updates={
+                'withdrawal_confirmation': confirm_action,
+                'withdrawal_expires': (datetime.now(UTC) + timedelta(minutes=10)).timestamp(),
+                'payment_details': payment_details,
+            },
+            new_state=ReferralWithdrawalStates.confirming,
+        ):
+            await message.answer('Данные заявки изменились. Откройте вывод заново.')
+            return
+        try:
+            await message.delete()
+        except TelegramBadRequest:
+            pass
+    else:
+        if len(payment_details) < 10:
+            await message.answer(texts.t('REFERRAL_WITHDRAWAL_DETAILS_TOO_SHORT', '❌ Реквизиты слишком короткие'))
+            return
+        await state.update_data(payment_details=payment_details)
+        await state.set_state(ReferralWithdrawalStates.confirming)
 
     text = texts.t('REFERRAL_WITHDRAWAL_CONFIRM_TITLE', '📋 <b>Подтверждение заявки</b>') + '\n\n'
     text += (
         texts.t('REFERRAL_WITHDRAWAL_CONFIRM_AMOUNT', '💰 Сумма: <b>{amount}</b>').format(
-            amount=texts.format_price(amount_kopeks)
+            amount=texts.format_price(amount_kopeks, round_kopeks=False)
         )
         + '\n\n'
     )
     text += (
         texts.t('REFERRAL_WITHDRAWAL_CONFIRM_DETAILS', '💳 Реквизиты:\n<code>{details}</code>').format(
-            details=html_escape(payment_details)
+            details=html_escape(display_details)
         )
         + '\n\n'
     )
@@ -936,7 +1000,7 @@ async def process_payment_details(message: types.Message, db_user: User, db: Asy
             [
                 types.InlineKeyboardButton(
                     text=texts.t('REFERRAL_WITHDRAWAL_CONFIRM_BUTTON', '✅ Подтвердить'),
-                    callback_data='referral_withdrawal_confirm',
+                    callback_data=confirm_action,
                 )
             ],
             [
@@ -957,7 +1021,16 @@ async def confirm_withdrawal_request(callback: types.CallbackQuery, db_user: Use
     amount_kopeks = data.get('withdrawal_amount', 0)
     payment_details = data.get('payment_details', '')
 
-    await state.clear()
+    if settings.RAGE_CHAT_NAVIGATION:
+        if (
+            callback.data != data.get('withdrawal_confirmation')
+            or data.get('withdrawal_expires', 0) <= datetime.now(UTC).timestamp()
+            or not await mutate_fsm_if_current(state, ReferralWithdrawalStates.confirming.state, data, clear=True)
+        ):
+            await callback.answer('Подтверждение устарело. Откройте вывод заново.', show_alert=True)
+            return
+    else:
+        await state.clear()
 
     # Создаём заявку
     request, error = await referral_withdrawal_service.create_withdrawal_request(
@@ -1027,7 +1100,7 @@ async def confirm_withdrawal_request(callback: types.CallbackQuery, db_user: Use
         'Сумма: <b>{amount}</b>\n\n'
         'Ваша заявка будет рассмотрена администрацией. '
         'Мы уведомим вас о результате.',
-    ).format(id=request.id, amount=texts.format_price(amount_kopeks))
+    ).format(id=request.id, amount=texts.format_price(amount_kopeks, round_kopeks=False))
 
     keyboard = types.InlineKeyboardMarkup(
         inline_keyboard=[[types.InlineKeyboardButton(text=texts.BACK, callback_data='menu_referrals')]]
@@ -1071,9 +1144,13 @@ def register_handlers(dp: Dispatcher):
     dp.callback_query.register(show_withdrawal_info, F.data == 'referral_withdrawal')
 
     dp.callback_query.register(start_withdrawal_request, F.data == 'referral_withdrawal_start')
+    if settings.RAGE_CHAT_NAVIGATION:
+        dp.callback_query.register(start_withdrawal_request, F.data == 'rage_withdrawal_custom_amount')
 
     dp.callback_query.register(process_withdrawal_amount_callback, F.data.startswith('referral_withdrawal_amount_'))
 
+    if settings.RAGE_CHAT_NAVIGATION:
+        dp.callback_query.register(confirm_withdrawal_request, F.data.startswith('referral_withdrawal_confirm:'))
     dp.callback_query.register(confirm_withdrawal_request, F.data == 'referral_withdrawal_confirm')
 
     dp.callback_query.register(cancel_withdrawal_request, F.data == 'referral_withdrawal_cancel')

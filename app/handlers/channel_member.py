@@ -16,7 +16,11 @@ from aiogram.filters import IS_MEMBER, IS_NOT_MEMBER, ChatMemberUpdatedFilter
 from aiogram.types import ChatMemberUpdated
 
 from app.config import settings
-from app.database.crud.subscription import deactivate_subscription, reactivate_subscription
+from app.database.crud.subscription import (
+    can_resume_after_channel_check,
+    deactivate_subscription,
+    reactivate_subscription,
+)
 from app.database.crud.user import get_user_by_telegram_id
 from app.database.database import AsyncSessionLocal
 from app.database.models import SubscriptionStatus, UserStatus
@@ -71,7 +75,9 @@ async def on_user_joined_channel(event: ChatMemberUpdated, bot: Bot) -> None:
             disabled_subs = [
                 s
                 for s in subs
-                if s.status == SubscriptionStatus.DISABLED.value and (not s.end_date or s.end_date > datetime.now(UTC))
+                if can_resume_after_channel_check(s)
+                and s.status == SubscriptionStatus.DISABLED.value
+                and (not s.end_date or s.end_date > datetime.now(UTC))
             ]
             if not disabled_subs:
                 return
@@ -170,14 +176,14 @@ async def on_user_left_channel(event: ChatMemberUpdated, bot: Bot) -> None:
             active_subs = [
                 s
                 for s in subs
-                if s.status == SubscriptionStatus.ACTIVE.value
+                if s.status in (SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIAL.value)
                 and channel_subscription_service.should_disable_subscription(channel_settings, s.is_trial)
             ]
             if not active_subs:
                 return
 
             for subscription in active_subs:
-                await deactivate_subscription(db, subscription)
+                await deactivate_subscription(db, subscription, by_channel=True)
             logger.info(
                 'Subscriptions deactivated via channel event',
                 telegram_id=user.id,

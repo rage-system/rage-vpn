@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import structlog
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.exceptions import TelegramBadRequest
@@ -5,6 +7,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import InaccessibleMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database.models import User
 from app.keyboards.inline import get_back_keyboard
 from app.localization.texts import get_texts
@@ -63,7 +66,7 @@ async def activate_promocode_for_registration(
     result = await promocode_service.activate_promocode(db, user_id, code, subscription_id=subscription_id)
 
     if result['success']:
-        logger.info('✅ Пользователь активировал промокод при регистрации', user_id=user_id, code=code)
+        logger.info('✅ Пользователь активировал промокод при регистрации', user_id=user_id)
 
         # Отправляем уведомление админу, если бот доступен
         if bot:
@@ -83,7 +86,7 @@ async def activate_promocode_for_registration(
                     )
             except Exception as notify_error:
                 logger.error(
-                    'Ошибка отправки админ уведомления об активации промокода', code=code, notify_error=notify_error
+                    'Ошибка отправки админ уведомления об активации промокода', error_type=type(notify_error).__name__
                 )
 
     return result
@@ -108,17 +111,34 @@ async def _restore_previous_state(state: FSMContext) -> None:
 
 @error_handler
 async def process_promocode(message: types.Message, db_user: User, state: FSMContext, db: AsyncSession):
+    code = (message.text or '').strip()
+    await _process_code(message, db_user, state, db, code)
+
+
+async def redeem_start_promo(message, db_user, state, db):
+    code = (await state.get_data()).get('rage_start_promo')
+    if code:
+        await state.update_data(rage_start_promo=None)
+        await _process_code(message, db_user, state, db, code, from_link=True)
+
+
+async def _process_code(message, db_user, state, db, code, *, from_link=False):
     texts = get_texts(db_user.language)
+    data = await state.get_data()
+    origin = data.get('rage_promo_origin') or 'back_to_menu'
+    keyboard = get_back_keyboard(db_user.language, origin)
 
-    code = message.text.strip()
-
+    if not from_link and data.get('rage_promo_until', float('inf')) <= datetime.now(UTC).timestamp():
+        await state.clear()
+        await message.answer('Время ввода истекло. Откройте промокод ещё раз.', reply_markup=keyboard)
+        return
     if not code:
         await message.answer(
             texts.t(
                 'PROMOCODE_EMPTY_INPUT',
                 '❌ Введите корректный промокод',
             ),
-            reply_markup=get_back_keyboard(db_user.language),
+            reply_markup=keyboard,
         )
         return
 
@@ -126,43 +146,54 @@ async def process_promocode(message: types.Message, db_user: User, state: FSMCon
 
     # Валидация формата
     if not validate_promo_format(code):
-        await message.answer(texts.PROMOCODE_INVALID, reply_markup=get_back_keyboard(db_user.language))
+        await message.answer(texts.PROMOCODE_INVALID, reply_markup=keyboard)
         return
 
     # Rate-limit на перебор
-    if promo_limiter.is_blocked(message.from_user.id):
-        cooldown = promo_limiter.get_block_cooldown(message.from_user.id)
+    if promo_limiter.is_blocked(db_user.telegram_id):
+        cooldown = promo_limiter.get_block_cooldown(db_user.telegram_id)
         await message.answer(
             texts.t(
                 'PROMO_RATE_LIMITED',
                 '⏳ Слишком много попыток. Попробуйте через {cooldown} сек.',
             ).format(cooldown=cooldown),
-            reply_markup=get_back_keyboard(db_user.language),
+            reply_markup=keyboard,
         )
-        await _restore_previous_state(state)
+        if not from_link:
+            await _restore_previous_state(state)
         return
 
     # Лимит на стакинг (макс активаций в день)
-    if not promo_limiter.can_activate(message.from_user.id):
+    if not promo_limiter.can_activate(db_user.telegram_id):
         await message.answer(
             texts.t(
                 'PROMO_DAILY_LIMIT',
                 '❌ Достигнут лимит активаций промокодов на сегодня. Попробуйте завтра.',
             ),
-            reply_markup=get_back_keyboard(db_user.language),
+            reply_markup=keyboard,
         )
-        await _restore_previous_state(state)
+        if not from_link:
+            await _restore_previous_state(state)
         return
 
     result = await activate_promocode_for_registration(db, db_user.id, code, message.bot)
 
     if result['success']:
-        promo_limiter.record_activation(message.from_user.id)
+        promo_limiter.record_activation(db_user.telegram_id)
+        if settings.RAGE_CHAT_NAVIGATION and result.get('promocode', {}).get('type') in {
+            'subscription_days',
+            'trial_subscription',
+            'balance_and_days',
+        }:
+            keyboard.inline_keyboard.insert(
+                0, [types.InlineKeyboardButton(text='Подключить устройство', callback_data='connect')]
+            )
         await message.answer(
             texts.PROMOCODE_SUCCESS.format(description=result['description']),
-            reply_markup=get_back_keyboard(db_user.language),
+            reply_markup=keyboard,
         )
-        await _restore_previous_state(state)
+        if not from_link:
+            await _restore_previous_state(state)
     elif result.get('error') == 'select_subscription':
         # Multi-tariff: user needs to choose which subscription to apply days to
         eligible = result.get('eligible_subscriptions', [])
@@ -187,11 +218,12 @@ async def process_promocode(message: types.Message, db_user: User, state: FSMCon
             ),
             reply_markup=types.InlineKeyboardMarkup(inline_keyboard=buttons),
         )
-        await _restore_previous_state(state)
+        if not from_link:
+            await _restore_previous_state(state)
     else:
         # Записываем неудачную попытку только для not_found (перебор)
         if result['error'] == 'not_found':
-            promo_limiter.record_failed_attempt(message.from_user.id)
+            promo_limiter.record_failed_attempt(db_user.telegram_id)
             promo_limiter.cleanup()
 
         error_messages = {
@@ -234,8 +266,12 @@ async def process_promocode(message: types.Message, db_user: User, state: FSMCon
         }
 
         error_text = error_messages.get(result['error'], texts.PROMOCODE_INVALID)
-        await message.answer(error_text, reply_markup=get_back_keyboard(db_user.language))
-        await _restore_previous_state(state)
+        if data.get('rage_promo_origin') and not from_link:
+            await message.answer(error_text + '\nПопробуйте ввести другой код.', reply_markup=keyboard)
+        else:
+            await message.answer(error_text, reply_markup=keyboard)
+            if not from_link:
+                await _restore_previous_state(state)
 
 
 async def handle_promo_subscription_select(

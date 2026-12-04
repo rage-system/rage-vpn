@@ -481,6 +481,16 @@ async def get_top_referrers_by_period(
     return result
 
 
+async def get_referral_purchase_counts(db: AsyncSession, user_id: int) -> tuple[int, int]:
+    counts = await db.execute(
+        select(func.count(User.id), func.count(User.id).filter(User.has_had_paid_subscription.is_(True))).where(
+            User.referred_by_id == user_id
+        )
+    )
+    invited, paid = counts.one()
+    return invited, paid
+
+
 async def get_user_referral_stats(db: AsyncSession, user_id: int) -> dict:
     invited_count_result = await db.execute(select(func.count(User.id)).where(User.referred_by_id == user_id))
     invited_count = invited_count_result.scalar()

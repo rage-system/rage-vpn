@@ -1058,6 +1058,15 @@ async def _auto_purchase_tariff(
             ),
         )
     final_price = result.final_total
+    if 'confirmed_total_kopeks' in cart_data and (
+        final_price != cart_data['confirmed_total_kopeks']
+        or user.restriction_subscription
+        or getattr(existing_subscription, 'id', None) != cart_data.get('subscription_id')
+        or (existing_subscription and existing_subscription.status == SubscriptionStatus.DISABLED.value)
+        or (getattr(existing_subscription, 'imported_panel_identity', None) or {}).get('lifetime')
+    ):
+        return False
+
     consume_promo = result.promo_offer_discount > 0
 
     if final_price > 0 and user.balance_kopeks < final_price:

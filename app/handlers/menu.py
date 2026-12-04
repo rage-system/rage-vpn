@@ -176,8 +176,12 @@ def _build_group_discount_lines(group: PromoGroup, texts, language: str) -> list
     return lines
 
 
-async def build_main_menu_keyboard(db_user: User, db: AsyncSession):
+async def build_main_menu_keyboard(db_user: User, db: AsyncSession, *, extra_features: bool = False):
     """Клавиатура главного меню: show_main_menu, handle_back_to_menu и живое меню (live_menu_service)."""
+    if settings.RAGE_CHAT_NAVIGATION and not extra_features:
+        from app.handlers.rage.screens import home
+
+        return home(db_user).markup
     # Multi-tariff aware: check if user has ANY active subscription
     # 'limited' (traffic exhausted) subscriptions are still active for UI purposes
     _subs = getattr(db_user, 'subscriptions', None) or []
@@ -208,6 +212,7 @@ async def build_main_menu_keyboard(db_user: User, db: AsyncSession):
 
     keyboard = await get_main_menu_keyboard_async(
         db=db,
+        extra_features=extra_features,
         user=db_user,
         language=db_user.language,
         is_admin=is_admin,
@@ -1399,6 +1404,11 @@ async def _get_multi_tariff_status(user, texts, db: AsyncSession) -> tuple[str, 
 
 async def get_main_menu_text(user, texts, db: AsyncSession):
     from app.config import settings
+
+    if settings.RAGE_CHAT_NAVIGATION:
+        from app.handlers.rage.screens import home
+
+        return home(user).text
 
     # Multi-tariff: show summary of all subscriptions
     if settings.is_multi_tariff_enabled():

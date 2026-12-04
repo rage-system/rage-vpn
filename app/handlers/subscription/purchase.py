@@ -1197,7 +1197,14 @@ async def activate_trial(callback: types.CallbackQuery, db_user: User, db: Async
                 '💳 С вашего баланса списано {amount}.',
             ).format(amount=settings.format_price(charged_amount))
 
-        if remnawave_user and subscription_link:
+        if remnawave_user and subscription_link and settings.RAGE_CHAT_NAVIGATION:
+            from app.handlers.rage.screens import connection
+
+            guide = connection('ob:devices', subscription)
+            await callback.message.edit_text(
+                f'{texts.TRIAL_ACTIVATED}{payment_note}\n\n{guide.text}', reply_markup=guide.markup, parse_mode='HTML'
+            )
+        elif remnawave_user and subscription_link:
             if settings.is_happ_cryptolink_mode():
                 trial_success_text = (
                     f'{texts.TRIAL_ACTIVATED}\n\n'
