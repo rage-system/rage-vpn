@@ -32,6 +32,25 @@ class _SelectSubscriptionRequired(Exception):
         super().__init__('select_subscription')
 
 
+async def _legacy_promo_terms(db, user, promo, now):
+    """Evaluate the original recipient, saved expiry and campaign grant under the promo lock."""
+    from app.database.models import ImportedPromoGrant, _aware
+
+    terms = promo.legacy_terms
+    grant = await db.get(ImportedPromoGrant, (promo.id, user.id))
+    expiry = datetime.fromisoformat(terms['expires']) if terms.get('expires') else None
+    if grant and grant.saved and (grant.saved_until is None or _aware(grant.saved_until) > now):
+        expiry = _aware(grant.saved_until)
+    if terms.get('target') and terms['target'] != user.id:
+        return False, expiry
+    if terms.get('monthly'):
+        if not grant or not grant.grant_until or _aware(grant.grant_until) <= now:
+            return False, expiry
+        if grant.eligible_after and _aware(grant.eligible_after) > now:
+            return False, expiry
+    return expiry is None or expiry > now, expiry
+
+
 class PromoCodeService:
     def __init__(self):
         self.remnawave_service = RemnaWaveService()
@@ -159,7 +178,7 @@ class PromoCodeService:
                         'success': False,
                         'error': 'select_subscription',
                         'eligible_subscriptions': exc.eligible_subscriptions,
-                        'code': exc.code,
+                        'code': code if getattr(promocode, 'legacy_code_hash', None) else exc.code,
                     }
                 except ValueError as exc:
                     if str(exc) in ('no_subscription_for_days', 'subscription_not_found'):
@@ -209,6 +228,11 @@ class PromoCodeService:
                 return {'success': False, 'error': 'not_first_purchase'}
             if await count_user_recent_activations(db, user_id, hours=24) >= 5:
                 return {'success': False, 'error': 'daily_limit'}
+            legacy_expiry = None
+            if getattr(promocode, 'legacy_terms', None):
+                eligible, legacy_expiry = await _legacy_promo_terms(db, user, promocode, datetime.now(UTC))
+                if not eligible:
+                    return {'success': False, 'error': 'expired'}
             balance_before_kopeks = user.balance_kopeks
 
             # Резервируем запись использования ДО применения эффектов (защита от race condition)
@@ -247,6 +271,10 @@ class PromoCodeService:
                     traffic_context=traffic_context,
                     deferred_transactions=deferred_transactions,
                 )
+                if getattr(promocode, 'legacy_terms', None) and promocode.type == PromoCodeType.DISCOUNT.value:
+                    user.promo_offer_discount_source = f'rage:{promocode.id}'
+                    user.imported_offer_periods = promocode.legacy_terms.get('periods')
+                    user.promo_offer_discount_expires_at = legacy_expiry
             except _SelectSubscriptionRequired as e:
                 # Мульти-тариф: нужен выбор подписки — откатываем резерв И claim инкремента.
                 await self._rollback_keeping_user_usable(db, user)
@@ -469,6 +497,32 @@ class PromoCodeService:
             active_subs = [single_sub] if single_sub else []
 
         if not active_subs:
+            if (
+                getattr(promocode, 'legacy_code_hash', None)
+                and promocode.type == PromoCodeType.SUBSCRIPTION_DAYS.value
+                and not subscription_id
+                and not user.remnawave_id
+                and user.status == 'active'
+                and not user.subscriptions
+            ):
+                from app.database.crud.subscription import create_subscription_no_commit
+                from app.database.crud.tariff import get_tariff_by_id
+
+                tariff = await get_tariff_by_id(db, settings.get_trial_tariff_id())
+                if tariff:
+                    grant = await create_subscription_no_commit(
+                        db,
+                        user.id,
+                        status='active',
+                        is_trial=False,
+                        end_date=datetime.now(UTC),
+                        device_limit=tariff.device_limit,
+                        traffic_limit_gb=tariff.traffic_limit_gb,
+                        connected_squads=tariff.allowed_squads,
+                        autopay_enabled=False,
+                    )
+                    grant.tariff_id = tariff.id
+                    return grant
             raise ValueError('no_subscription_for_days')
 
         # Multi-tariff: require subscription selection if >1 non-daily subscriptions
@@ -598,7 +652,10 @@ class PromoCodeService:
                 await extend_subscription(db, target_sub, promocode.subscription_days, commit=False)
             else:
                 await extend_subscription(db, target_sub, promocode.subscription_days)
-                panel_result = await self.subscription_service.update_remnawave_user(db, target_sub)
+                if getattr(promocode, 'legacy_code_hash', None) and not target_sub.remnawave_id:
+                    panel_result = await self.subscription_service.sync_remnawave_user(db, target_sub)
+                else:
+                    panel_result = await self.subscription_service.update_remnawave_user(db, target_sub)
                 await self._refresh_after_panel_call(db, user, promocode, target_sub, panel_result)
 
             tariff_label = ''

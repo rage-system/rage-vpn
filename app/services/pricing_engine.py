@@ -666,7 +666,7 @@ class PricingEngine:
         if promo_group is not None and not tariff.is_available_for_promo_group(promo_group.id):
             promo_group = None
 
-        offer_pct = get_user_active_promo_discount_percent(user) if user else 0
+        offer_pct = get_user_active_promo_discount_percent(user, period_days=period_days) if user else 0
 
         discounted_base = self.apply_discount(base_price, period_pct)
         discounted_devices = self.apply_discount(devices_price, devices_pct)
@@ -794,7 +794,7 @@ class PricingEngine:
             traffic_pct = promo_group.get_discount_percent('traffic', period_days)
             devices_pct = promo_group.get_discount_percent('devices', period_days)
 
-        offer_pct = get_user_active_promo_discount_percent(user) if user else 0
+        offer_pct = get_user_active_promo_discount_percent(user, period_days=period_days) if user else 0
 
         # --- Base price with period discount ---
         base_price = self.apply_discount(base_price_original, period_pct)

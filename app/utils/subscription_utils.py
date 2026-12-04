@@ -68,6 +68,11 @@ def get_display_subscription_link(subscription: Subscription | None) -> str | No
     if not subscription:
         return None
 
+    identity = getattr(subscription, 'imported_panel_identity', None)
+    if isinstance(identity, dict):
+        if not identity['delivery'] or subscription.remnawave_short_uuid != identity['short_uuid']:
+            return None
+        return 'https://sub.vpnrage.ru/api/sub/' + identity['short_uuid']
     base_link = getattr(subscription, 'subscription_url', None)
 
     if settings.is_happ_cryptolink_mode():

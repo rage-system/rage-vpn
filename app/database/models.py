@@ -2579,6 +2579,8 @@ class User(Base):
     # выручка и выборки кампаний — она про факт, а не про право на триал. Эта дата
     # перекрывает её ровно до того момента, пока у человека снова не появится
     # подписка: взял новый триал — и он снова закрыт обычным правилом.
+    imported_trial_used = Column(Boolean, nullable=False, default=False, server_default=text('false'))
+    imported_withdrawal_credit = Column(Integer, nullable=False, default=0, server_default='0')
     trial_reset_at = Column(AwareDateTime(), nullable=True)
     referred_by_id = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'), nullable=True, index=True)
     referral_code = Column(String(20), unique=True, nullable=True)
@@ -2656,7 +2658,7 @@ class User(Base):
         тому, кто когда-то платил, и «сгорает» сам, как только у человека снова
         появляется подписка.
         """
-        if self.has_had_paid_subscription and self.trial_reset_at is None:
+        if (self.has_had_paid_subscription or self.imported_trial_used) and self.trial_reset_at is None:
             return True
         return any(not sub.is_pending_trial for sub in (self.subscriptions or []))
 
@@ -2683,6 +2685,7 @@ class User(Base):
     # 'money' | 'days'. NULL — «и то и другое», как правило и настроено.
     referral_reward_preference = Column(String(10), nullable=True)
     promo_offer_discount_percent = Column(Integer, nullable=False, default=0)
+    imported_offer_periods = Column(JSON, nullable=True)
     promo_offer_discount_source = Column(String(100), nullable=True)
     promo_offer_discount_expires_at = Column(AwareDateTime(), nullable=True)
     last_remnawave_sync = Column(AwareDateTime(), nullable=True)
@@ -2784,6 +2787,13 @@ class User(Base):
         return False
 
 
+class ReferralInviteAlias(Base):
+    __tablename__ = 'referral_invite_aliases'
+
+    code = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+
+
 class Subscription(Base):
     __tablename__ = 'subscriptions'
     __table_args__ = (
@@ -2849,6 +2859,7 @@ class Subscription(Base):
 
     subscription_url = Column(String, nullable=True)
     subscription_crypto_link = Column(String, nullable=True)
+    imported_panel_identity = Column(JSON, nullable=True)
 
     device_limit = Column(Integer, default=1)
     modem_enabled = Column(Boolean, default=False)
@@ -3440,10 +3451,13 @@ class SubscriptionConversion(Base):
 
 class PromoCode(Base):
     __tablename__ = 'promocodes'
+    __table_args__ = (UniqueConstraint('legacy_code_hash', name='uq_promocodes_legacy_hash'),)
 
     id = Column(Integer, primary_key=True, index=True)
 
     code = Column(String(50), unique=True, nullable=False, index=True)
+    legacy_code_hash = Column(String(64))
+    legacy_terms = Column(JSON, nullable=True)
     type = Column(String(50), nullable=False)
 
     balance_bonus_kopeks = Column(Integer, default=0)
@@ -3486,6 +3500,17 @@ class PromoCode(Base):
     @property
     def uses_left(self) -> int:
         return max(0, self.max_uses - self.current_uses)
+
+
+class ImportedPromoGrant(Base):
+    __tablename__ = 'imported_promo_grants'
+
+    promocode_id = Column(Integer, ForeignKey('promocodes.id', ondelete='CASCADE'), primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    saved = Column(Boolean, nullable=False)
+    saved_until = Column(AwareDateTime(), nullable=True)
+    grant_until = Column(AwareDateTime(), nullable=True)
+    eligible_after = Column(AwareDateTime(), nullable=True)
 
 
 class PromoCodeUse(Base):
@@ -3715,6 +3740,8 @@ class WithdrawalRequest(Base):
 
     # Данные для вывода (заполняет пользователь)
     payment_details = Column(Text, nullable=True)  # Реквизиты для перевода
+
+    imported_reserve = Column(Boolean, nullable=False, default=False, server_default=text('false'))
 
     # Анализ на отмывание
     risk_score = Column(Integer, default=0)  # 0-100, чем выше — тем подозрительнее
@@ -4156,6 +4183,21 @@ class PromoOfferTemplate(Base):
     updated_at = Column(AwareDateTime(), default=func.now(), onupdate=func.now())
 
     creator = relationship('User')
+
+
+class ImportedDeviceSeat(Base):
+    """Independent legacy slots included in the subscription's original panel limit."""
+
+    __tablename__ = 'imported_device_seats'
+    __table_args__ = (UniqueConstraint('subscription_id', 'slot'),)
+
+    id = Column(Integer, primary_key=True)
+    subscription_id = Column(Integer, ForeignKey('subscriptions.id', ondelete='CASCADE'), nullable=False)
+    slot = Column(Integer, nullable=False)
+    expires_at = Column(AwareDateTime(), nullable=False, index=True)
+    original_limit = Column(Integer, nullable=False)
+    original_end = Column(AwareDateTime(), nullable=False)
+    state = Column(String(16), nullable=False)
 
 
 class SubscriptionTemporaryAccess(Base):

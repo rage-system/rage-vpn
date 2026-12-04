@@ -14,7 +14,7 @@ sys.path.append(str(Path(__file__).parent))
 from app.bot import setup_bot
 from app.config import settings
 from app.database.database import sync_postgres_sequences
-from app.database.migrations import run_alembic_upgrade
+from app.database.migrations import check_offline_import_guard, run_alembic_upgrade
 from app.database.models import PaymentMethod
 from app.localization.loader import ensure_locale_templates
 from app.logging_config import _resolve_log_level, setup_logging
@@ -90,6 +90,7 @@ def _dpichecker_notifier(bot):
 
 
 async def main():
+    await check_offline_import_guard()
     file_formatter, console_formatter, telegram_notifier = setup_logging()
 
     log_handlers = []

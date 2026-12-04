@@ -19,7 +19,7 @@ class PromoOfferSubscriptionInfo(BaseModel):
     id: int
     status: str
     is_trial: bool
-    start_date: datetime
+    start_date: datetime | None
     end_date: datetime
     autopay_enabled: bool
 

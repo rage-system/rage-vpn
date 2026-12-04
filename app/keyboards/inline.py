@@ -32,6 +32,8 @@ def add_subscription_mirror_selector(
 ) -> InlineKeyboardMarkup:
     """Add a context-bound selector; never expose mirrors in hidden/crypto modes."""
     sub_id = getattr(subscription, 'id', None)
+    if isinstance(getattr(subscription, 'imported_panel_identity', None), dict):
+        return markup
     if not sub_id or not get_subscription_mirrors(getattr(subscription, 'subscription_url', None)):
         return markup
     if any((button.callback_data or '').startswith('sub_mirrors:') for row in markup.inline_keyboard for button in row):

@@ -991,7 +991,7 @@ async def _render_user_subscription_overview(
                 )
 
         text += texts.t('ADMIN_USERS_PROFILE_007', '<b>Начало:</b> {value1}\n').format(
-            value1=format_datetime(subscription.start_date)
+            value1=format_datetime(subscription.start_date) if subscription.start_date else '—'
         )
         text += texts.t('ADMIN_USERS_PROFILE_008', '<b>Окончание:</b> {value1}\n').format(
             value1=format_datetime(subscription.end_date)

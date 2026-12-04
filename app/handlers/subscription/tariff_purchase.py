@@ -214,7 +214,7 @@ def _get_user_period_discount(db_user: User, period_days: int) -> tuple[int, int
     """
     promo_group = db_user.get_primary_promo_group()
     group_discount = promo_group.get_discount_percent('period', period_days) if promo_group else 0
-    personal_discount = get_user_active_promo_discount_percent(db_user)
+    personal_discount = get_user_active_promo_discount_percent(db_user, period_days=period_days)
 
     if group_discount <= 0 and personal_discount <= 0:
         return 0, 0, 0
@@ -2682,7 +2682,7 @@ def get_tariff_extend_keyboard(
         # Per-category group discounts (period + devices separately, like PricingEngine)
         period_pct = promo_group.get_discount_percent('period', period) if promo_group else 0
         devices_pct = promo_group.get_discount_percent('devices', period) if promo_group else 0
-        offer_pct = get_user_active_promo_discount_percent(db_user) if db_user else 0
+        offer_pct = get_user_active_promo_discount_percent(db_user, period_days=period) if db_user else 0
 
         discounted_base = PricingEngine.apply_discount(base_price, period_pct)
         discounted_devices = PricingEngine.apply_discount(devices_cost, devices_pct)

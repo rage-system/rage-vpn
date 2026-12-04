@@ -257,6 +257,7 @@ class Settings(BaseSettings):
     REMNAWAVE_USER_DESCRIPTION_TEMPLATE: str = 'Bot user: {full_name} {username}'
     REMNAWAVE_USER_USERNAME_TEMPLATE: str = 'user_{telegram_id}'
     REMNAWAVE_USER_DELETE_MODE: str = 'delete'  # "delete" или "disable"
+    REMNAWAVE_READ_ONLY: bool = False
     REMNAWAVE_AUTO_SYNC_ENABLED: bool = False
     REMNAWAVE_AUTO_SYNC_TIMES: str = '03:00'
     CABINET_REMNA_SUB_CONFIG: str | None = None  # UUID конфига страницы подписки из RemnaWave
@@ -444,6 +445,7 @@ class Settings(BaseSettings):
     REFERRAL_MINIMUM_TOPUP_KOPEKS: int = 10000
     REFERRAL_FIRST_TOPUP_BONUS_KOPEKS: int = 10000
     REFERRAL_INVITER_BONUS_KOPEKS: int = 10000
+    REFERRAL_PROVIDER_FEE_BPS: int = Field(default=0, ge=0, le=10000)
     REFERRAL_COMMISSION_PERCENT: int = 25
     REFERRAL_FIRST_PAYMENT_COMMISSION_PERCENT: int | None = None
     REFERRAL_RECURRING_COMMISSION_TIERS: str = ''  # Формат: "0:10,10:15,50:20,100:25"

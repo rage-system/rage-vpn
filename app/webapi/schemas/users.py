@@ -19,7 +19,7 @@ class SubscriptionSummary(BaseModel):
     status: str
     actual_status: str
     is_trial: bool
-    start_date: datetime
+    start_date: datetime | None
     end_date: datetime
     traffic_limit_gb: int
     traffic_used_gb: float

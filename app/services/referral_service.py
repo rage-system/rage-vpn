@@ -1029,6 +1029,11 @@ async def _process_topup_levels(db: AsyncSession, user, topup_amount_kopeks: int
     return True
 
 
+def referral_payment_reward(amount_kopeks: int, commission_percent: int) -> int:
+    fee = (amount_kopeks * settings.REFERRAL_PROVIDER_FEE_BPS + 5000) // 10000
+    return (amount_kopeks - fee) * commission_percent // 100
+
+
 async def process_referral_topup(db: AsyncSession, user_id: int, topup_amount_kopeks: int, bot: Bot = None):
     try:
         user = await get_user_by_id(db, user_id)
@@ -1069,7 +1074,7 @@ async def process_referral_topup(db: AsyncSession, user_id: int, topup_amount_ko
         qualifies_for_first_bonus = topup_amount_kopeks >= settings.REFERRAL_MINIMUM_TOPUP_KOPEKS
         commission_amount = 0
         if commission_percent > 0:
-            commission_amount = int(topup_amount_kopeks * commission_percent / 100)
+            commission_amount = referral_payment_reward(topup_amount_kopeks, commission_percent)
 
         if not user.has_made_first_topup:
             if not qualifies_for_first_bonus:
@@ -1186,7 +1191,6 @@ async def process_referral_topup(db: AsyncSession, user_id: int, topup_amount_ko
                         bonus_kopeks=settings.REFERRAL_FIRST_TOPUP_BONUS_KOPEKS,
                     )
 
-            commission_amount = int(topup_amount_kopeks * commission_percent / 100)
             inviter_bonus = settings.REFERRAL_INVITER_BONUS_KOPEKS + commission_amount
 
             if inviter_bonus > 0:

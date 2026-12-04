@@ -1634,7 +1634,7 @@ async def handle_activate_button(callback: types.CallbackQuery, db_user: User, d
             )
         else:
             # Списать баланс ДО создания подписки (чтобы не было orphaned subscription при неудаче)
-            consume_promo = get_user_active_promo_discount_percent(db_user) > 0
+            consume_promo = get_user_active_promo_discount_percent(db_user, period_days=best_period) > 0
             success = await subtract_user_balance(
                 db,
                 db_user,

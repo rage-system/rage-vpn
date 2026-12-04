@@ -354,6 +354,16 @@ def project_onto_subscription(
     """
     moment = now or datetime.now(UTC)
     changed: set[str] = set()
+    imported = getattr(subscription, 'imported_panel_identity', None)
+    if isinstance(imported, dict):
+        if not imported['sync'] or (snapshot.short_uuid and snapshot.short_uuid != imported['short_uuid']):
+            return changed
+        snapshot = replace(
+            snapshot, subscription_url='https://sub.vpnrage.ru/api/sub/' + imported['short_uuid'], crypto_link=None
+        )
+        if imported['review_expiry']:
+            policy = replace(policy, takes_date=False)
+            trust_status = False
     managed = getattr(subscription, 'traffic_accounting_mode', 'legacy') in {'managed', 'migrating'}
     if managed:
         # Only a fresh snapshot under the accounting lease may reconcile quota

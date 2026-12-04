@@ -305,7 +305,9 @@ def audience_user_query(audience: BroadcastAudience, channel: str):
     """One user row per recipient, independent of subscription count."""
     base = [User.status == UserStatus.ACTIVE.value]
     if channel == 'telegram':
-        base.append(User.telegram_id.isnot(None))
+        base.extend(
+            (User.telegram_id.isnot(None), User.notification_settings['telegram_blocked'].as_boolean().is_not(True))
+        )
     elif channel == 'email':
         base.extend((User.email.isnot(None), User.email_verified.is_(True)))
     else:

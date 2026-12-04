@@ -145,6 +145,7 @@ async def cancel_withdrawal(
             WithdrawalRequest.user_id == user.id,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     withdrawal = result.scalar_one_or_none()
 
@@ -160,6 +161,7 @@ async def cancel_withdrawal(
             detail='Можно отменить только заявку в ожидании',
         )
 
+    await referral_withdrawal_service.release_imported_reserve(db, withdrawal)
     withdrawal.status = WithdrawalRequestStatus.CANCELLED.value
     await db.commit()
 

@@ -19,9 +19,15 @@ def _escape_format_braces(text: str) -> str:
     return text.replace('{', '{{').replace('}', '}}')
 
 
-def get_user_active_promo_discount_percent(user: User | None) -> int:
+def get_user_active_promo_discount_percent(user: User | None, *, period_days: int | None = None) -> int:
     if not user:
         return 0
+
+    source = getattr(user, 'promo_offer_discount_source', None)
+    if isinstance(source, str) and source.startswith('rage:'):
+        periods = getattr(user, 'imported_offer_periods', None)
+        if period_days is None or (periods and period_days not in periods):
+            return 0
 
     try:
         percent = int(getattr(user, 'promo_offer_discount_percent', 0) or 0)

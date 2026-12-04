@@ -42,7 +42,7 @@ class SubscriptionData(TrafficAccountingData):
     id: int
     status: str
     is_trial: bool
-    start_date: datetime
+    start_date: datetime | None
     end_date: datetime
     days_left: int
     hours_left: int = 0

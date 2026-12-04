@@ -1319,6 +1319,9 @@ async def extend_subscription(
             а панель настоящий. ``None`` — прежнее правило: при смене тарифа по
             ``RESET_TRAFFIC_ON_TARIFF_SWITCH``, при продлении всегда.
     """
+    imported = getattr(subscription, 'imported_panel_identity', None)
+    if days > 0 and isinstance(imported, dict) and imported.get('lifetime'):
+        raise ValueError('Бессрочная подписка не требует продления')
     current_time = datetime.now(UTC)
 
     # Lock + refresh traffic-полей ДО любых чтений и расчёта base_limit для веток.

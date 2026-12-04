@@ -1,3 +1,4 @@
+import hashlib
 from datetime import UTC, datetime, timedelta
 
 import structlog
@@ -16,7 +17,10 @@ async def get_promocode_by_code(db: AsyncSession, code: str) -> PromoCode | None
     result = await db.execute(
         select(PromoCode)
         .options(selectinload(PromoCode.uses), selectinload(PromoCode.promo_group))
-        .where(PromoCode.code == code.upper())
+        .where(
+            ((PromoCode.legacy_code_hash.is_(None)) & (PromoCode.code == code.upper()))
+            | (PromoCode.legacy_code_hash == hashlib.sha256(code.strip().encode()).hexdigest())
+        )
     )
     return result.scalar_one_or_none()
 

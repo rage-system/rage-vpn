@@ -409,7 +409,8 @@ async def handle_subscription_mirrors(callback: types.CallbackQuery, db_user: Us
         return
     subscription = await get_subscription_by_id_for_user(db, sub_id, db_user.id)
     url = getattr(subscription, 'subscription_url', None)
-    mirrors = get_subscription_mirrors(url) if subscription else []
+    imported = getattr(subscription, 'imported_panel_identity', None)
+    mirrors = get_subscription_mirrors(url) if subscription and not isinstance(imported, dict) else []
     if not url or not mirrors:
         await callback.answer(
             texts.t('SUBSCRIPTION_LINK_UNAVAILABLE', '❌ Ссылка подписки недоступна'), show_alert=True

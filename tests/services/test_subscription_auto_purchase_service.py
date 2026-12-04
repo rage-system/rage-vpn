@@ -223,7 +223,10 @@ async def test_auto_purchase_saved_cart_after_topup_success(monkeypatch):
     admin_service_mock.send_subscription_purchase_notification.assert_awaited()
 
 
-async def test_auto_purchase_saved_cart_after_topup_extension(monkeypatch):
+@pytest.mark.parametrize(
+    ('offer', 'periods', 'consume'), [('offer-7', None, True), ('rage:test', [30], True), ('rage:test', [90], False)]
+)
+async def test_auto_purchase_saved_cart_after_topup_extension(monkeypatch, offer, periods, consume):
     monkeypatch.setattr(settings, 'AUTO_PURCHASE_AFTER_TOPUP_ENABLED', True)
     # Классический режим: продление подписки без тарифа не блокируется tariffs-гардом
     monkeypatch.setattr(settings, 'SALES_MODE', 'classic')
@@ -248,7 +251,8 @@ async def test_auto_purchase_saved_cart_after_topup_extension(monkeypatch):
     user.subscription = subscription
     user.get_primary_promo_group = MagicMock(return_value=None)
     user.promo_offer_discount_percent = 25
-    user.promo_offer_discount_source = 'offer-7'
+    user.promo_offer_discount_source = offer
+    user.imported_offer_periods = periods
     user.promo_offer_discount_expires_at = None
 
     cart_data = {
@@ -369,12 +373,6 @@ async def test_auto_purchase_saved_cart_after_topup_extension(monkeypatch):
         'app.services.pricing_engine.pricing_engine.calculate_renewal_price',
         AsyncMock(return_value=fresh_pricing),
     )
-    # Активный промо-оффер -> consume_promo_offer=True исходит из состояния промо.
-    # Патчим в исходном модуле, т.к. внутри _prepare_auto_extend_context импорт ленивый.
-    monkeypatch.setattr(
-        'app.utils.promo_offer.get_user_active_promo_discount_percent',
-        lambda _user: 25,
-    )
     # Избегаем фейкового Redis при сканировании per-subscription корзин
     monkeypatch.setattr(
         'app.services.subscription_auto_purchase_service.user_cart_service.get_all_subscription_carts',
@@ -393,7 +391,7 @@ async def test_auto_purchase_saved_cart_after_topup_extension(monkeypatch):
         user,
         31_000,
         cart_data['description'],
-        consume_promo_offer=True,
+        consume_promo_offer=consume,
         mark_as_paid_subscription=True,
         commit=False,
     )
@@ -542,10 +540,6 @@ def _prepare_extend_race_guard_scenario(monkeypatch, *, recent_transactions: lis
     monkeypatch.setattr(
         'app.services.pricing_engine.pricing_engine.calculate_renewal_price',
         AsyncMock(return_value=fresh_pricing),
-    )
-    monkeypatch.setattr(
-        'app.utils.promo_offer.get_user_active_promo_discount_percent',
-        lambda _user: 0,
     )
     monkeypatch.setattr(
         'app.services.subscription_auto_purchase_service.user_cart_service.get_all_subscription_carts',

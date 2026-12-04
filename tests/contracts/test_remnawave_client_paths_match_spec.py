@@ -14,9 +14,11 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE = Path(__file__).parent / 'fixtures' / 'remnawave_api_3_4_3_endpoints.json'
+FIXTURES = Path(__file__).parent / 'fixtures'
 
 # Файлы, которые сами собирают путь до панели. Всё остальное ходит через методы клиента.
 CLIENT_FILES = (
@@ -42,8 +44,9 @@ def _normalize(method: str, path: str) -> str:
     return f'{method.upper()} {re.sub(r"\{[^}]*\}", "{}", path)}'
 
 
-def _spec_endpoints() -> set[str]:
-    data = json.loads(FIXTURE.read_text(encoding='utf-8'))
+def _spec_endpoints(version: str) -> set[str]:
+    fixture = FIXTURES / f'remnawave_api_{version}_endpoints.json'
+    data = json.loads(fixture.read_text(encoding='utf-8'))
     return {_normalize(*entry.split(' ', 1)) for entry in data['endpoints']}
 
 
@@ -58,8 +61,9 @@ def _called_endpoints() -> dict[str, list[str]]:
     return found
 
 
-def test_client_calls_only_endpoints_that_exist_in_panel_spec() -> None:
-    spec = _spec_endpoints()
+@pytest.mark.parametrize('version', ['3_4_3', '3_4_4'])
+def test_client_calls_only_endpoints_that_exist_in_panel_spec(version: str) -> None:
+    spec = _spec_endpoints(version)
     called = _called_endpoints()
     assert len(called) >= 60, f'регулярка перестала находить вызовы клиента: {len(called)}'
 
@@ -73,8 +77,9 @@ def test_client_calls_only_endpoints_that_exist_in_panel_spec() -> None:
     )
 
 
-def test_legacy_allowlist_entries_are_really_absent_from_spec() -> None:
+@pytest.mark.parametrize('version', ['3_4_3', '3_4_4'])
+def test_legacy_allowlist_entries_are_really_absent_from_spec(version: str) -> None:
     """Если ручка из allowlist вернулась в спецификацию, запись устарела — убрать."""
-    spec = _spec_endpoints()
+    spec = _spec_endpoints(version)
     stale = [k for k in LEGACY_ALLOWED if _normalize(*k.split(' ', 1)) in spec]
     assert not stale, f'allowlist устарел: {stale}'

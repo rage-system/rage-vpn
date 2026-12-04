@@ -97,7 +97,9 @@ class ReferralWithdrawalService:
         result = await db.execute(
             select(func.coalesce(func.sum(ReferralEarning.amount_kopeks), 0)).where(ReferralEarning.user_id == user_id)
         )
-        return result.scalar() or 0
+        earned = result.scalar() or 0
+        imported = await db.scalar(select(User.imported_withdrawal_credit).where(User.id == user_id))
+        return earned + (imported or 0)
 
     async def get_user_own_deposits(self, db: AsyncSession, user_id: int) -> int:
         """
@@ -493,6 +495,8 @@ class ReferralWithdrawalService:
 
         available = stats['available_total']
 
+        if amount_kopeks < settings.REFERRAL_WITHDRAWAL_MIN_AMOUNT_KOPEKS:
+            return None, f'Минимальная сумма вывода: {settings.REFERRAL_WITHDRAWAL_MIN_AMOUNT_KOPEKS / 100:.0f}₽'
         if amount_kopeks > available:
             return None, f'Недостаточно средств. Доступно: {available / 100:.0f}₽'
 
@@ -542,7 +546,12 @@ class ReferralWithdrawalService:
         Одобряет заявку на вывод и списывает средства с баланса.
         Возвращает (success, error_message).
         """
-        result = await db.execute(select(WithdrawalRequest).where(WithdrawalRequest.id == request_id).with_for_update())
+        result = await db.execute(
+            select(WithdrawalRequest)
+            .where(WithdrawalRequest.id == request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         request = result.scalar_one_or_none()
 
         if not request:
@@ -552,28 +561,31 @@ class ReferralWithdrawalService:
             return False, 'Заявка уже обработана'
 
         # Получаем пользователя для списания с баланса (с блокировкой строки)
-        user_result = await db.execute(select(User).where(User.id == request.user_id).with_for_update())
+        user_result = await db.execute(
+            select(User).where(User.id == request.user_id).with_for_update().execution_options(populate_existing=True)
+        )
         user = user_result.scalar_one_or_none()
 
         if not user:
             return False, 'Пользователь не найден'
 
-        # Списываем с баланса
-        if user.balance_kopeks < request.amount_kopeks:
-            return False, f'Недостаточно средств на балансе. Баланс: {user.balance_kopeks / 100:.0f}₽'
+        if not request.imported_reserve:
+            # Списываем с баланса
+            if user.balance_kopeks < request.amount_kopeks:
+                return False, f'Недостаточно средств на балансе. Баланс: {user.balance_kopeks / 100:.0f}₽'
 
-        user.balance_kopeks -= request.amount_kopeks
+            user.balance_kopeks -= request.amount_kopeks
 
-        # Создаём транзакцию списания
-        withdrawal_tx = Transaction(
-            user_id=request.user_id,
-            type=TransactionType.WITHDRAWAL.value,
-            amount_kopeks=-request.amount_kopeks,
-            description=f'Вывод реферального баланса (заявка #{request.id})',
-            is_completed=True,
-            completed_at=datetime.now(UTC),
-        )
-        db.add(withdrawal_tx)
+            # Создаём транзакцию списания
+            withdrawal_tx = Transaction(
+                user_id=request.user_id,
+                type=TransactionType.WITHDRAWAL.value,
+                amount_kopeks=-request.amount_kopeks,
+                description=f'Вывод реферального баланса (заявка #{request.id})',
+                is_completed=True,
+                completed_at=datetime.now(UTC),
+            )
+            db.add(withdrawal_tx)
 
         # Обновляем статус заявки
         request.status = WithdrawalRequestStatus.APPROVED.value
@@ -584,11 +596,38 @@ class ReferralWithdrawalService:
         await db.commit()
         return True, ''
 
+    @staticmethod
+    async def release_imported_reserve(db: AsyncSession, request: WithdrawalRequest) -> None:
+        """Release funds when a locked pending request is about to be rejected or cancelled."""
+        if request.imported_reserve:
+            user = await db.scalar(
+                select(User)
+                .where(User.id == request.user_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            user.balance_kopeks += request.amount_kopeks
+            db.add(
+                Transaction(
+                    user_id=user.id,
+                    type=TransactionType.REFUND.value,
+                    amount_kopeks=request.amount_kopeks,
+                    description=f'Возврат резерва (заявка #{request.id})',
+                    is_completed=True,
+                    completed_at=datetime.now(UTC),
+                )
+            )
+
     async def reject_request(
         self, db: AsyncSession, request_id: int, admin_id: int, comment: str | None = None
     ) -> tuple[bool, str]:
         """Отклоняет заявку на вывод."""
-        result = await db.execute(select(WithdrawalRequest).where(WithdrawalRequest.id == request_id).with_for_update())
+        result = await db.execute(
+            select(WithdrawalRequest)
+            .where(WithdrawalRequest.id == request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         request = result.scalar_one_or_none()
 
         if not request:
@@ -597,6 +636,7 @@ class ReferralWithdrawalService:
         if request.status != WithdrawalRequestStatus.PENDING.value:
             return False, 'Заявка уже обработана'
 
+        await self.release_imported_reserve(db, request)
         request.status = WithdrawalRequestStatus.REJECTED.value
         request.processed_by = admin_id
         request.processed_at = datetime.now(UTC)
@@ -609,7 +649,12 @@ class ReferralWithdrawalService:
         self, db: AsyncSession, request_id: int, admin_id: int, comment: str | None = None
     ) -> tuple[bool, str]:
         """Отмечает заявку как выполненную (деньги переведены)."""
-        result = await db.execute(select(WithdrawalRequest).where(WithdrawalRequest.id == request_id).with_for_update())
+        result = await db.execute(
+            select(WithdrawalRequest)
+            .where(WithdrawalRequest.id == request_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         request = result.scalar_one_or_none()
 
         if not request:

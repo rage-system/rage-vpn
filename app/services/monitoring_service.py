@@ -462,6 +462,9 @@ class MonitoringService:
                     await db.rollback()
                     logger.warning('CisPay recurring reconciliation unavailable')
                 await self._reconcile_payhot_subscriptions(db)
+                from app.services.imported_device_seats import settle_expired_seats
+
+                await settle_expired_seats(db)
                 await self._check_expired_subscriptions(db)
                 await self._check_expiring_subscriptions(db)
                 await self._check_trial_expiring_soon(db)
@@ -1759,7 +1762,7 @@ class MonitoringService:
                     # calculate_renewal_price уже включает promo_group + promo_offer скидки.
                     # Не применяем promo_offer повторно — только consume-им при успешной оплате.
                     charge_amount = renewal_cost
-                    promo_discount_percent = get_user_active_promo_discount_percent(user)
+                    promo_discount_percent = get_user_active_promo_discount_percent(user, period_days=autopay_period)
 
                     autopay_key = f'autopay_{user.id}_{subscription.id}'
                     if autopay_key in self._notified_users:

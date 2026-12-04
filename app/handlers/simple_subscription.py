@@ -521,7 +521,7 @@ async def handle_simple_subscription_pay_with_balance(
     # Only determine whether to consume the offer (zero it out after use).
     from app.utils.promo_offer import get_user_active_promo_discount_percent
 
-    consume_promo = get_user_active_promo_discount_percent(db_user) > 0
+    consume_promo = get_user_active_promo_discount_percent(db_user, period_days=subscription_params['period_days']) > 0
 
     total_required = price_kopeks
     logger.warning(
@@ -2709,7 +2709,7 @@ async def confirm_simple_subscription_purchase(
     # Only determine whether to consume the offer (zero it out after use).
     from app.utils.promo_offer import get_user_active_promo_discount_percent
 
-    consume_promo = get_user_active_promo_discount_percent(db_user) > 0
+    consume_promo = get_user_active_promo_discount_percent(db_user, period_days=subscription_params['period_days']) > 0
 
     total_required = price_kopeks
     logger.warning(

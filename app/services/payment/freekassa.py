@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from importlib import import_module
 from typing import Any
 
@@ -186,6 +187,8 @@ class FreekassaPaymentMixin:
                 return False
 
             # Проверка подписи
+            if merchant_id != freekassa_service.shop_id or not freekassa_service.secret2:
+                return False
             if not freekassa_service.verify_webhook_signature(merchant_id, amount, order_id, sign):
                 logger.warning('Freekassa webhook: неверная подпись для order_id', order_id=order_id)
                 return False
@@ -213,7 +216,7 @@ class FreekassaPaymentMixin:
 
             # Проверка суммы
             expected_amount = payment.amount_kopeks / 100
-            if abs(amount - expected_amount) > 0.01:
+            if not Decimal(str(amount)).is_finite() or Decimal(str(amount)) * 100 != payment.amount_kopeks:
                 logger.warning(
                     'Freekassa webhook: несоответствие суммы ожидалось получено',
                     expected_amount=expected_amount,
@@ -240,9 +243,13 @@ class FreekassaPaymentMixin:
             await db.flush()
 
             # Финализируем платеж (начисляем баланс, создаем транзакцию)
-            return await self._finalize_freekassa_payment(db, payment, intid=intid, trigger='webhook')
+            finalized = await self._finalize_freekassa_payment(db, payment, intid=intid, trigger='webhook')
+            if not finalized:
+                await db.rollback()
+            return finalized
 
         except Exception as e:
+            await db.rollback()
             logger.exception('Freekassa webhook: ошибка обработки', e=e)
             return False
 

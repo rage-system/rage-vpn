@@ -160,6 +160,8 @@ class NotificationDeliveryService:
         Returns:
             True if notification was sent successfully through at least one channel
         """
+        if user.telegram_id and (getattr(user, 'notification_settings', None) or {}).get('telegram_blocked') is True:
+            return False
         is_deleted = user.status == UserStatus.DELETED.value
         is_blocked_without_ban_notice = (
             user.status == UserStatus.BLOCKED.value and notification_type is not NotificationType.BAN_NOTIFICATION

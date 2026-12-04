@@ -22,6 +22,7 @@ from app.database.models import (
     AdvertisingCampaignRegistration,
     PaymentMethod,
     PromoGroup,
+    ReferralInviteAlias,
     Subscription,
     SubscriptionStatus,
     Tariff,
@@ -231,7 +232,10 @@ async def get_user_by_referral_code(db: AsyncSession, referral_code: str) -> Use
             selectinload(User.promo_group),
             selectinload(User.referrer),
         )
-        .where(User.referral_code == referral_code)
+        .where(
+            (User.referral_code == referral_code)
+            | User.id.in_(select(ReferralInviteAlias.user_id).where(ReferralInviteAlias.code == referral_code))
+        )
     )
     user = result.scalar_one_or_none()
 

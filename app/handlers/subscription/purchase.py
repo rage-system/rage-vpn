@@ -5188,7 +5188,7 @@ async def _extend_existing_subscription(
     # Only determine whether to consume the offer (zero it out after use).
     from app.utils.promo_offer import get_user_active_promo_discount_percent
 
-    consume_promo = get_user_active_promo_discount_percent(db_user) > 0
+    consume_promo = get_user_active_promo_discount_percent(db_user, period_days=period_days) > 0
     logger.warning(
         'SIMPLE_SUBSCRIPTION_EXTEND_PRICE | user= | total= | base= | traffic= | devices= | servers= | discount= | device_limit',
         db_user_id=db_user.id,

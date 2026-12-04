@@ -602,6 +602,8 @@ class RemnaWaveAPI:
         *,
         retry_transient: bool = True,
     ) -> dict:
+        if settings.REMNAWAVE_READ_ONLY and method.upper() not in {'GET', 'HEAD', 'OPTIONS'}:
+            raise RemnaWaveAPIError('Remnawave is read-only in this environment')
         if not self.session:
             raise RemnaWaveAPIError('Session not initialized. Use async context manager.')
 
@@ -2031,6 +2033,8 @@ class RemnaWaveAPI:
         return encrypted if isinstance(encrypted, str) else None
 
     async def enrich_user_with_happ_link(self, user: RemnaWaveUser) -> RemnaWaveUser:
+        if settings.REMNAWAVE_READ_ONLY:
+            return user
         if not user.happ_crypto_link and user.subscription_url:
             # Сначала локальное шифрование (мгновенно, без сети), затем панельный
             # эндпоинт (2.7.x). Внешний Happ API на этом горячем пути (enrich зовётся

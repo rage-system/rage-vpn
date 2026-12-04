@@ -211,6 +211,12 @@ async def push_subscription(
     у них своя блокировка и свои переходы, но собирать запрос они должны так же,
     как все остальные.
     """
+    imported = getattr(subscription, 'imported_panel_identity', None)
+    if isinstance(imported, dict):
+        if not imported['sync'] or imported['review_expiry']:
+            raise RemnaWaveAPIError('Imported panel account requires individual reconciliation')
+        create_if_missing = False
+        recreate_on_missing = False
     moment = now or datetime.now(UTC)
     mode = getattr(subscription, 'traffic_accounting_mode', None) or 'legacy'
     if db is not None and getattr(subscription, 'id', None) is not None:
@@ -257,6 +263,12 @@ async def push_subscription(
     # Нашёлся только аккаунт другого человека (#3245): писать туда — гасить его
     # оплату, создавать новый — плодить двойника с той же почтой. Решает оператор.
     identity.raise_if_foreign(subscription)
+    if isinstance(imported, dict):
+        if identity.user_id != imported['id']:
+            raise RemnaWaveAPIError('Imported panel ownership changed')
+        observed = identity.panel_user or await api.get_user_by_id(identity.user_id)
+        if getattr(observed, 'short_uuid', None) != imported['short_uuid']:
+            raise RemnaWaveAPIError('Imported personal code changed')
     if payload is None:
         payload = build_panel_payload(user, subscription, multi_tariff=multi_tariff, user_tag=user_tag, now=moment)
 
@@ -495,6 +507,14 @@ async def _record_identity(
     """
     panel_user_id = getattr(panel_user, 'id', None) or panel_user_id
     if panel_user_id is None:
+        return
+
+    imported = getattr(subscription, 'imported_panel_identity', None)
+    if isinstance(imported, dict):
+        short_uuid = getattr(panel_user, 'short_uuid', None)
+        if replace_stale or panel_user_id != imported['id'] or (short_uuid and short_uuid != imported['short_uuid']):
+            raise RemnaWaveAPIError('Imported panel identity differs from the verified account')
+        subscription.subscription_url = 'https://sub.vpnrage.ru/api/sub/' + imported['short_uuid']
         return
 
     if replace_stale:

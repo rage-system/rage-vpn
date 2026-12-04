@@ -135,6 +135,18 @@ async def _ensure_runtime_schema_guards() -> None:
             )
 
 
+async def check_offline_import_guard() -> None:
+    """An offline rehearsal is never a live backend for the bot or its workers."""
+    from app.database.database import engine
+
+    if engine.dialect.name == 'postgresql':
+        async with engine.connect() as conn:
+            if await conn.scalar(text("SELECT to_regclass('rage_import.run') IS NOT NULL")):
+                released = await conn.scalar(text('SELECT bool_and(runtime_released) FROM rage_import.run'))
+                if released is not True:
+                    raise RuntimeError('База тестовой миграции Rage VPN закрыта для запуска бота')
+
+
 async def run_alembic_upgrade() -> None:
     """Run ``alembic upgrade head``, handling fresh and legacy databases."""
     import asyncio
