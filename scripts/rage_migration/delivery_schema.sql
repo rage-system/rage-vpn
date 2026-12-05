@@ -22,4 +22,11 @@ CREATE TABLE IF NOT EXISTS rage_delivery.pending_devices (
     hwid text NOT NULL CHECK (hwid ~ '^RG1=[0-9a-f]{60}$'),
     PRIMARY KEY (subscription_id, hwid)
 );
+CREATE TABLE IF NOT EXISTS rage_delivery.reviewed_payment (
+    order_hash text PRIMARY KEY, user_id integer NOT NULL UNIQUE REFERENCES public.users(id),
+    subscription_id integer NOT NULL UNIQUE REFERENCES public.subscriptions(id),
+    panel_id bigint NOT NULL UNIQUE, issued_at timestamptz,
+    transaction_id integer UNIQUE REFERENCES public.transactions(id),
+    CHECK (transaction_id IS NULL OR issued_at IS NOT NULL)
+);
 COMMIT;

@@ -10,6 +10,7 @@ from pathlib import Path
 from sqlalchemy import text
 
 from app.database.database import AsyncSessionLocal
+from app.services.panel_sync.expiry import approved_panel_end
 from app.services.rage_delivery import CODE, code_hash, native_devices
 from app.services.remnawave_service import RemnaWaveService
 from scripts.rage_migration.plan import Conflict, digest, require
@@ -63,10 +64,12 @@ async def enrol(db, api, sid, approval=None, scope=None, prepare=None, terms=Non
         )
         term = (terms or {}).get(owner)
         target_end = row['end_date']
-        expected_ends = {target_end}
+        native_end = approved_panel_end(target_end, pin)
+        expected_ends = {native_end}
         if term:
             earlier = datetime.fromisoformat(term['old'])
             target_end = datetime.fromisoformat(term['end'])
+            native_end = target_end
             expected_ends = {earlier, target_end}
             require(
                 term['code_hash'] == code_hash(p.short_uuid)
@@ -124,7 +127,14 @@ async def enrol(db, api, sid, approval=None, scope=None, prepare=None, terms=Non
             aliases[profile.short_uuid] = (pid, active)
             if active:
                 require(
-                    profile.expire_at == target_end and {s['uuid'] for s in profile.active_internal_squads} == groups,
+                    (
+                        profile.expire_at == native_end
+                        or (
+                            pin.get('precise_local_end') == target_end.isoformat()
+                            and pin.get('previous_panel_end') == profile.expire_at.isoformat()
+                        )
+                    )
+                    and {s['uuid'] for s in profile.active_internal_squads} == groups,
                     'individual profile term or groups differ',
                 )
                 require(
@@ -174,7 +184,7 @@ async def enrol(db, api, sid, approval=None, scope=None, prepare=None, terms=Non
             missing_devices=len(missing),
             known_above_limit=bool(p.hwid_device_limit and len(known | old_keys) > p.hwid_device_limit),
             owner_groups_ready=native_groups == groups,
-            expiry_ready=p.expire_at == target_end == row['end_date'],
+            expiry_ready=p.expire_at == native_end and target_end == row['end_date'],
             fingerprint=proof,
         )
         if scope is not None:
@@ -213,15 +223,15 @@ async def enrol(db, api, sid, approval=None, scope=None, prepare=None, terms=Non
                 require(
                     await api.add_many_users_to_internal_squad(next(iter(groups)), [owner]), 'group assignment rejected'
                 )
-            if p.expire_at != target_end:
-                await api.update_user(owner, expire_at=target_end)
+            if p.expire_at != native_end:
+                await api.update_user(owner, expire_at=native_end)
             updated = await api.get_user_by_id(owner, enrich_happ_links=False)
             require(
                 updated
                 and updated.id == owner
                 and updated.short_uuid == p.short_uuid
                 and updated.telegram_id == p.telegram_id
-                and updated.expire_at == target_end
+                and updated.expire_at == native_end
                 and updated.hwid_device_limit == p.hwid_device_limit
                 and updated.traffic_limit_bytes == p.traffic_limit_bytes
                 and {g['uuid'] for g in updated.active_internal_squads} == groups,
@@ -238,7 +248,8 @@ async def enrol(db, api, sid, approval=None, scope=None, prepare=None, terms=Non
             approval == proof
             and not missing
             and native_groups == groups
-            and p.expire_at == target_end == row['end_date'],
+            and p.expire_at == native_end
+            and target_end == row['end_date'],
             'preparation or approved fingerprint missing',
         )
         for code, (pid, enabled) in aliases.items():

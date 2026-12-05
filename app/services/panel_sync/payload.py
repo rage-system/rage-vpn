@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from app.config import settings
 from app.database.models import SubscriptionStatus, UserStatus as OwnerStatus
 from app.external.remnawave_api import TrafficLimitStrategy, UserStatus
-from app.services.panel_sync.expiry import panel_expire_at
+from app.services.panel_sync.expiry import approved_panel_end, panel_expire_at
 from app.services.panel_sync.liveness import is_subscription_expired, is_subscription_live
 from app.services.panel_sync.tags import resolve_panel_user_tag
 from app.services.panel_sync.traffic_strategy import get_traffic_reset_strategy
@@ -236,6 +236,6 @@ def build_panel_payload(
         # Вызывающий мог посчитать тег сам (тем же правилом); иначе берём его здесь —
         # так тег тарифа доходит до панели из любой точки записи.
         tag=user_tag if user_tag is not None else resolve_panel_user_tag(subscription),
-        end_date=subscription.end_date,
+        end_date=approved_panel_end(subscription.end_date, getattr(subscription, 'imported_panel_identity', None)),
         is_live=is_live,
     )

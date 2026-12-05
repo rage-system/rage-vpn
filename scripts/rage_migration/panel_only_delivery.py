@@ -8,6 +8,7 @@ import re
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import aiohttp
@@ -53,17 +54,22 @@ async def native_hwid_enabled(api, user, global_enabled):
     return global_enabled
 
 
-async def public_feed_count(short_uuid):
+async def public_feed_count(short_uuid, *, expected_vless=None):
     url = 'https://sub.vpnrage.ru/api/sub/' + short_uuid
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
         async with session.get(url, headers={'User-Agent': 'v2rayN/7.12.0'}, allow_redirects=False) as response:
             require(response.status == 200 and response.content_type == 'application/json', 'public feed not available')
+            if expected_vless:
+                require('no-store' in response.headers.get('Cache-Control', ''), 'public route not confirmed')
             body = bytearray()
             async for chunk in response.content.iter_chunked(65536):
                 body.extend(chunk)
                 require(len(body) <= 3_000_000, 'unexpected public feed size')
     parsed, rejected = parse_links('\n'.join(decode_subscription_body(body.decode())))
     require(not any(item.reason == 'malformed' for item in rejected), 'invalid public configuration')
+    if expected_vless:
+        identities = {urlsplit(link.raw).username for link in parsed if link.protocol == 'vless'}
+        require(identities == {str(expected_vless)}, 'public VPN identity differs')
     return len(parsed)
 
 

@@ -124,3 +124,14 @@ def panel_date_is_closing(expire_at: datetime, *, now: datetime | None = None) -
     """
     moment = now or datetime.now(UTC)
     return panel_datetime_to_utc(expire_at) <= moment + _ALREADY_EXTINGUISHED
+
+
+def approved_panel_end(end_date, identity):
+    """Use the approved millisecond ceiling only for the precise imported entitlement."""
+    if (
+        end_date is not None
+        and isinstance(identity, dict)
+        and identity.get('precise_local_end') == end_date.isoformat()
+    ):
+        return end_date + timedelta(microseconds=(-end_date.microsecond) % 1000)
+    return end_date

@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 
 from sqlalchemy import text
 
+from app.services.panel_sync.expiry import approved_panel_end
+
 
 CODE = re.compile(r'[A-Za-z0-9_-]{1,128}')
 NATIVE_HWID = re.compile(r'RG1=[a-f0-9]{60}')
@@ -146,13 +148,21 @@ async def resolve_delivery(db, api, code, hwid):
             and panel.telegram_id == row['telegram_id']
             and panel.status.value == 'ACTIVE'
             and panel.expire_at > datetime.now(UTC)
-            and panel.expire_at == row['end_date']
+            and panel.expire_at
+            in (
+                approved_panel_end(row['end_date'], pin),
+                row['end_date'].replace(microsecond=(row['end_date'].microsecond // 1000) * 1000),
+            )
             and squads
             and {s['uuid'] for s in panel.active_internal_squads} == squads
             and panel.traffic_limit_bytes == row['traffic_limit_gb'] * 2**30
             and panel.hwid_device_limit == row['device_limit']
             and type(row['device_limit']) is int
             and row['device_limit'] >= 0
+        ):
+            raise Unavailable
+        if pin.get('precise_local_end') == row['end_date'].isoformat() and panel.expire_at != approved_panel_end(
+            row['end_date'], pin
         ):
             raise Unavailable
         if panel.traffic_limit_bytes and (
