@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 from typing import Any
 
 import structlog
@@ -204,13 +205,13 @@ def create_telegram_router(
 ) -> APIRouter:
     router = APIRouter()
     webhook_path = settings.get_telegram_webhook_path()
-    secret_token = settings.WEBHOOK_SECRET_TOKEN
+    secret_token = settings.get_telegram_webhook_secret()
 
     @router.post(webhook_path)
     async def telegram_webhook(request: Request) -> JSONResponse:
         if secret_token:
             header_token = request.headers.get('X-Telegram-Bot-Api-Secret-Token')
-            if header_token != secret_token:
+            if not header_token or not hmac.compare_digest(header_token.encode(), secret_token.encode()):
                 logger.warning('Получен Telegram webhook с неверным секретом')
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='invalid_secret_token')
 

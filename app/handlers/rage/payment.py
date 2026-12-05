@@ -53,6 +53,9 @@ async def payment_status(action, user, db):
     elif payment.status == 'paid_waiting':
         status = 'Оплата получена. Оформляем подписку.'
         rows.append([button('Проверить оплату', action)])
+    elif success and is_direct_payment(payment) and getattr(user.subscription, 'pending_panel_expire_at', None):
+        status = 'Оплата подтверждена. Ожидаем обновления доступа в VPN. Повторно оплачивать не нужно.'
+        rows.append([button('Проверить оплату', action)])
     elif success:
         status = 'Оплата подтверждена. Состояние подписки можно посмотреть в кабинете.'
         if active_link(user.subscription):

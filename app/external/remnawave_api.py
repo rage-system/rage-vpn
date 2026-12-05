@@ -725,8 +725,7 @@ class RemnaWaveAPI:
                             if response.status in (502, 503, 504) or is_harmless or is_not_found
                             else logger.error
                         )
-                        log('API Error %s: %s', response.status, error_message)
-                        log('Response: %s', response_text[:500])
+                        log('Remnawave API request failed', method=method, status=response.status)
                         raise RemnaWaveAPIError(error_message, response.status, response_data)
 
                     return response_data
@@ -808,7 +807,6 @@ class RemnaWaveAPI:
 
         logger.info(
             'POST /api/users payload',
-            username=data.get('username'),
             hwidDeviceLimit=data.get('hwidDeviceLimit'),
             status=data.get('status'),
         )
@@ -822,11 +820,10 @@ class RemnaWaveAPI:
                     'Панель отвергла создание с externalSquadUuid — повтор без него',
                     error_code=_panel_error_code(e),
                     stale_uuid=data['externalSquadUuid'],
-                    username=data.get('username'),
                 )
                 response = await self._make_request('POST', '/api/users', retry_data)
             else:
-                logger.error('POST /api/users FAILED — full payload', payload=data)
+                logger.error('POST /api/users failed', status=e.status_code)
                 raise
         user = self._parse_user(response['response'])
         logger.info(
@@ -1050,7 +1047,7 @@ class RemnaWaveAPI:
                 # обрабатывает вызывающий код (пересоздание пользователя), а
                 # error-логи буферизуются и сыплют отчётом в админ-чат.
                 log = logger.warning if is_user_not_found_error(e) else logger.error
-                log('PATCH /api/users FAILED — full payload', payload=data)
+                log('PATCH /api/users failed', status=e.status_code)
                 raise
         user = self._parse_user(response['response'])
         logger.info(

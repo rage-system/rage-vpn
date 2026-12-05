@@ -29,7 +29,6 @@ from tests.fixtures.sqlite_memory import memory_session
 
 
 TABLES = (User.__table__, Subscription.__table__, Tariff.__table__, Transaction.__table__)
-NOW = datetime.now(UTC)
 
 
 def _user(telegram_id: int, username: str, **extra) -> User:
@@ -45,13 +44,14 @@ def _user(telegram_id: int, username: str, **extra) -> User:
 
 
 def _subscription(user: User, days_left: int, status: str = SubscriptionStatus.ACTIVE.value) -> Subscription:
+    now = datetime.now(UTC)
     return Subscription(
         user_id=user.id,
         status=status,
         # Платные подписки: у модели is_trial по умолчанию True, а «истекают» — сегмент платных.
         is_trial=False,
-        start_date=NOW - timedelta(days=20),
-        end_date=NOW + timedelta(days=days_left),
+        start_date=now - timedelta(days=20),
+        end_date=now + timedelta(days=days_left),
         traffic_limit_gb=100,
         device_limit=1,
         # Колонка уникальна; по умолчанию генератор даёт одно и то же на SQLite.
@@ -60,11 +60,12 @@ def _subscription(user: User, days_left: int, status: str = SubscriptionStatus.A
 
 
 async def _seed(db) -> None:
-    soon = _user(1, 'soon', last_activity=NOW - timedelta(minutes=2), email='soon@example.com')
-    later = _user(2, 'later', last_activity=NOW - timedelta(hours=3), restriction_topup=True)
+    now = datetime.now(UTC)
+    soon = _user(1, 'soon', last_activity=now - timedelta(minutes=2), email='soon@example.com')
+    later = _user(2, 'later', last_activity=now - timedelta(hours=3), restriction_topup=True)
     # last_activity по умолчанию ставится «сейчас», поэтому давность задаём явно.
-    nobody = _user(3, 'nobody', last_activity=NOW - timedelta(days=30))
-    lapsed = _user(4, 'lapsed', last_activity=NOW - timedelta(days=9))
+    nobody = _user(3, 'nobody', last_activity=now - timedelta(days=30))
+    lapsed = _user(4, 'lapsed', last_activity=now - timedelta(days=9))
     db.add_all([soon, later, nobody, lapsed])
     await db.flush()
     db.add_all(
@@ -219,7 +220,8 @@ async def test_route_marks_connected_rows_and_filters_online(monkeypatch: pytest
 
     async with memory_session(monkeypatch, TABLES) as db:
         await _seed(db)
-        snapshot = PanelOnlineSnapshot(by_panel_id={}, by_telegram_id={2: NOW})
+        now = datetime.now(UTC)
+        snapshot = PanelOnlineSnapshot(by_panel_id={}, by_telegram_id={2: now})
         monkeypatch.setattr(panel_online, 'get_online_snapshot', AsyncMock(return_value=snapshot))
 
         everyone = await _list(db)
@@ -232,7 +234,7 @@ async def test_route_marks_connected_rows_and_filters_online(monkeypatch: pytest
         # Строка несёт и саму отметку: кабинет гасит точку по ней, не дожидаясь сервера.
         assert {row.username: row.online_at for row in everyone.users} == {
             'soon': None,
-            'later': NOW,
+            'later': now,
             'nobody': None,
             'lapsed': None,
         }

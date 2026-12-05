@@ -908,8 +908,9 @@ def create_payment_router(bot: Bot, payment_service: PaymentService) -> APIRoute
                 logger.info('Platega webhook verification ping (no auth headers, empty body)')
                 return JSONResponse({'status': 'ok'})
             if not (
-                hmac.compare_digest(merchant_id, settings.PLATEGA_MERCHANT_ID or '')
-                and hmac.compare_digest(secret, settings.PLATEGA_SECRET or '')
+                settings.is_platega_configured()
+                and hmac.compare_digest(merchant_id.encode(), settings.PLATEGA_MERCHANT_ID.encode())
+                and hmac.compare_digest(secret.encode(), settings.PLATEGA_SECRET.encode())
             ):
                 return JSONResponse(
                     {'status': 'error', 'reason': 'unauthorized'},

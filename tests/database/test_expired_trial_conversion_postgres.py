@@ -206,6 +206,7 @@ async def test_expired_trial_purchase_preserves_identity(
             (await db.get(User, 1)).remnawave_id = 9001
         await db.commit()
         user = await get_user_by_id(db, 1)
+        purchase_started = datetime.now(UTC)
         if flow == 'auto':
             handler = auto._auto_purchase_daily_tariff if daily else auto._auto_purchase_tariff
             assert await handler(db, user, {'tariff_id': 1, 'period_days': 30})
@@ -230,6 +231,7 @@ async def test_expired_trial_purchase_preserves_identity(
                 )
             handler = telegram.confirm_daily_tariff_purchase if daily else telegram.confirm_tariff_purchase
             await inspect.unwrap(handler)(callback, user, db, state)
+        purchase_finished = datetime.now(UTC)
         if hwid_failure:
             assert panel.traffic_used == 17 and panel.traffic_resets == 0
             assert queue.pending_count == 1
@@ -256,7 +258,8 @@ async def test_expired_trial_purchase_preserves_identity(
             'https://vpn.example/sub/recreated' if missing else 'https://vpn.example/sub/test'
         )
         assert sub.traffic_used_gb == 0 and sub.device_limit == 2
-        assert abs((sub.end_date - (now + timedelta(days=1 if daily else 30))).total_seconds()) < 10
+        entitlement_start = sub.end_date - timedelta(days=1 if daily else 30)
+        assert purchase_started <= entitlement_start <= purchase_finished
         assert user.balance_kopeks == 10000 - (100 if daily else 300)
         payments = (await db.scalars(select(Transaction))).all()
         assert len(payments) == 1 and payments[0].amount_kopeks == -(100 if daily else 300)

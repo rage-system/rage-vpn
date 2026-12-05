@@ -25,6 +25,11 @@ tests/
 .env
 .env.local
 .env.*.local
+.env.*
+!.env.example
+*.dump
+*.backup
+exceptions.jsonl
 
 # Logs
 *.log
@@ -54,3 +59,7 @@ backups/
 
 # Local agent context and archived artifacts
 .codex/
+
+# Local subscriber data and uploaded media are mounted at runtime.
+/data/
+/uploads/

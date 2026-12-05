@@ -91,6 +91,8 @@ def _dpichecker_notifier(bot):
 
 async def main():
     await check_offline_import_guard()
+    if settings.get_bot_run_mode() == 'webhook':
+        settings.get_telegram_webhook_secret()
     file_formatter, console_formatter, telegram_notifier = setup_logging()
 
     log_handlers = []

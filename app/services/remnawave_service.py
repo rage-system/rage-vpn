@@ -1495,6 +1495,34 @@ class RemnaWaveService:
 
             logger.info('📊 Пользователей в боте', bot_users_count=len(bot_users))
 
+            # A Telegram match must never reassign a verified migration identity.
+            # Check both owners before deduplication and before mutating the id map.
+            pinned_by_owner = {}
+            pinned_by_panel_id = {}
+            for owner in bot_users:
+                for sub in owner.subscriptions:
+                    pin = getattr(sub, 'imported_panel_identity', None)
+                    if isinstance(pin, dict):
+                        pinned_by_owner[owner.id] = pin
+                        pinned_by_panel_id[pin['id']] = owner
+            if pinned_by_owner:
+                accepted = []
+                for item in panel_users:
+                    panel_id = item['id']
+                    owner = pinned_by_panel_id.get(panel_id)
+                    if item['telegramId'] is not None:
+                        matched = bot_users_by_telegram_id.get(item['telegramId'])
+                    else:
+                        matched = bot_users_by_email.get((item['email'] or '').lower()) or owner
+                    pin = pinned_by_owner.get(matched.id) if matched else None
+                    if (owner and owner is not matched) or (
+                        pin and (panel_id != pin['id'] or item['shortUuid'] != pin['short_uuid'])
+                    ):
+                        stats['errors'] += 1
+                        continue
+                    accepted.append(item)
+                panel_users = accepted
+
             panel_users_with_tg = [user for user in panel_users if user.get('telegramId') is not None]
 
             logger.info('📊 Пользователей в панели с Telegram ID', panel_users_with_tg_count=len(panel_users_with_tg))

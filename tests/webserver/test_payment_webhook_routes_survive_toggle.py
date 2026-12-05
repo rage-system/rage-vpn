@@ -116,3 +116,23 @@ def test_auto_verification_watchdog_is_not_latched() -> None:
     for condition in conditions:
         names = {n.id for n in ast.walk(condition) if isinstance(n, ast.Name)}
         assert 'auto_verification_active' not in names, ast.dump(condition)
+
+
+@pytest.mark.parametrize('missing', ['PLATEGA_SECRET', 'PLATEGA_MERCHANT_ID'])
+def test_platega_requires_both_credentials(monkeypatch, missing):
+    monkeypatch.setattr(settings, 'PLATEGA_ENABLED', True)
+    monkeypatch.setattr(settings, 'PLATEGA_MERCHANT_ID', 'test-merchant')
+    monkeypatch.setattr(settings, 'PLATEGA_SECRET', 'test-secret')
+    monkeypatch.setattr(settings, missing, ' ')
+    assert not settings.is_platega_enabled()
+    assert settings.PLATEGA_WEBHOOK_PATH not in _paths(create_payment_router(SimpleNamespace(), SimpleNamespace()))
+
+
+@pytest.mark.parametrize('missing', ['FREEKASSA_API_KEY', 'FREEKASSA_SECRET_WORD_1', 'FREEKASSA_SECRET_WORD_2'])
+def test_freekassa_requires_complete_credentials(monkeypatch, missing):
+    monkeypatch.setattr(settings, 'FREEKASSA_ENABLED', True)
+    monkeypatch.setattr(settings, 'FREEKASSA_SHOP_ID', 1)
+    for name in ['FREEKASSA_API_KEY', 'FREEKASSA_SECRET_WORD_1', 'FREEKASSA_SECRET_WORD_2']:
+        monkeypatch.setattr(settings, name, '' if name == missing else 'test-value')
+    assert not settings.is_freekassa_enabled()
+    assert settings.FREEKASSA_WEBHOOK_PATH not in _paths(create_payment_router(SimpleNamespace(), SimpleNamespace()))

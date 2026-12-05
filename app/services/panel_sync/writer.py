@@ -35,6 +35,7 @@ from app.services.panel_sync.identity import (
     user_panel_id_is_free_for,
 )
 from app.services.panel_sync.payload import PanelPayload, build_panel_payload
+from app.utils.subscription_utils import imported_panel_write_blocked
 
 
 logger = structlog.get_logger(__name__)
@@ -213,7 +214,7 @@ async def push_subscription(
     """
     imported = getattr(subscription, 'imported_panel_identity', None)
     if isinstance(imported, dict):
-        if not imported['sync'] or imported['review_expiry']:
+        if imported_panel_write_blocked(subscription):
             raise RemnaWaveAPIError('Imported panel account requires individual reconciliation')
         create_if_missing = False
         recreate_on_missing = False

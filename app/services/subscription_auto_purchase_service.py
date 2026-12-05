@@ -1311,30 +1311,31 @@ async def _auto_purchase_tariff(
         description=description,
     )
 
-    # Обновляем Remnawave
-    # При продлении того же тарифа решение совпадает с переданным в CRUD.
+    # A panel failure can roll back its own session and expire ORM objects.
+    # The financial transaction and local entitlement have already committed.
+    panel_subscription_id = subscription.id
     try:
         subscription_service = SubscriptionService()
-        await subscription_service.create_remnawave_user(
+        panel_account = await subscription_service.create_remnawave_user(
             db,
             subscription,
             reset_traffic=reset_used_traffic,
             reset_reason='покупка тарифа',
         )
     except Exception as error:
-        logger.warning(
-            '⚠️ Автопокупка тарифа: не удалось обновить Remnawave для пользователя',
-            format_user_id=_format_user_id(user),
-            error=error,
-        )
+        logger.warning('Tariff panel update deferred', error_type=type(error).__name__)
+        panel_account = None
+        retry_panel_update = True
+    else:
+        retry_panel_update = rage_order is not None and panel_account is None
+
+    if retry_panel_update:
         from app.services.remnawave_retry_queue import remnawave_retry_queue
 
-        if hasattr(subscription, 'id') and hasattr(subscription, 'user_id'):
-            remnawave_retry_queue.enqueue(
-                subscription_id=subscription.id,
-                user_id=subscription.user_id,
-                action='create',
-            )
+        remnawave_retry_queue.enqueue(subscription_id=panel_subscription_id, user_id=purchase_user_id, action='create')
+        if rage_order:
+            # Reconcile the existing entitlement; do not settle the receipt again.
+            return True
 
     # Очищаем корзину (per-subscription if subscription_id is in cart)
     if not rage_order:

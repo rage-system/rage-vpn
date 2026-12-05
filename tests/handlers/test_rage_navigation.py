@@ -67,7 +67,12 @@ def account(status=None, *, trial_used=False, balance=0):
                 end_date=datetime.now(UTC) + timedelta(days=5),
                 remnawave_short_uuid='synthetic-key',
                 remnawave_id=17,
-                imported_panel_identity={'delivery': True, 'short_uuid': 'synthetic-key'},
+                imported_panel_identity={
+                    'delivery': True,
+                    'sync': True,
+                    'review_expiry': False,
+                    'short_uuid': 'synthetic-key',
+                },
             )
         ]
     return user, tariff
@@ -703,3 +708,14 @@ async def test_old_balance_confirmation_requires_fresh_payment_choice(handler_na
     )
     native.assert_not_awaited()
     assert display.await_args.args[0].data == 'rage:plan:1'
+
+
+@pytest.mark.parametrize('restriction', ['sync', 'review_expiry', 'read_only'])
+def test_order_requires_a_writable_panel_account(monkeypatch, restriction):
+    user, _ = account('active')
+    if restriction == 'read_only':
+        monkeypatch.setattr(settings, 'REMNAWAVE_READ_ONLY', True)
+    else:
+        user.subscription.imported_panel_identity[restriction] = restriction == 'review_expiry'
+    assert not screens.renewable(user)
+    assert 'acct:renew' not in [key for row in actions(screens.cabinet(user, 0, 0, 0)) for key in row]

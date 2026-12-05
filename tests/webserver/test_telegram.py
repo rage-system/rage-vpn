@@ -334,3 +334,9 @@ async def test_health_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert payload['webhook_configured'] is True
     assert payload['queue_maxsize'] == 42
     assert payload['workers'] == 2
+
+
+def test_rage_router_requires_a_configured_secret(monkeypatch):
+    monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+    with pytest.raises(ValueError, match='WEBHOOK_SECRET_TOKEN'):
+        create_telegram_router(AsyncMock(), AsyncMock())

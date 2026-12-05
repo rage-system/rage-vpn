@@ -348,7 +348,6 @@ class SubscriptionService:
                 await db.commit()
 
                 logger.info('✅ Создан/обновлен RemnaWave пользователь для подписки', subscription_id=subscription.id)
-                logger.info('🔗 Ссылка на подписку', subscription_url=updated_user.subscription_url)
                 strategy_name = settings.DEFAULT_TRAFFIC_RESET_STRATEGY
                 logger.info('📊 Стратегия сброса трафика', strategy_name=strategy_name)
                 return updated_user
@@ -1307,9 +1306,8 @@ class SubscriptionService:
                 await db.refresh(subscription)
                 await db.refresh(user)
                 logger.info(
-                    'Подписка успешно синхронизирована с RemnaWave. URL',
+                    'Подписка успешно синхронизирована с RemnaWave',
                     subscription_id=subscription.id,
-                    subscription_url=subscription.subscription_url,
                 )
                 return True, None
             logger.error('Не удалось синхронизировать подписку с RemnaWave', subscription_id=subscription.id)

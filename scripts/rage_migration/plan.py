@@ -143,10 +143,10 @@ async def build(rage, panel, at, payment_zone, panel_precision):
             imported_withdrawal_credit=person['credit'],
             imported_trial_used=person['trial'],
             has_had_paid_subscription=person['paid'],
-            remnawave_id=pid,
+            remnawave_id=None,
             notification_settings=prefs,
             referral_commission_percent=person['referral_percent'],
-            lifetime_used_traffic_bytes=owner['lifetime_used_traffic_bytes'] if owner else 0,
+            lifetime_used_traffic_bytes=0,
             referral_code='r' + person['id'].hex[:19],
         )
         plan.fact(
@@ -162,9 +162,14 @@ async def build(rage, panel, at, payment_zone, panel_precision):
         require(not person['inviter_id'] or user['referred_by_id'], 'unresolved inviter')
         require(not person['plan_id'] or owner, 'entitlement without panel owner')
         if not owner:
+            require(not person['expires_at'] or person['expires_at'] <= at, 'live entitlement without panel owner')
             continue
         if not person['native_id'] and owner['telegram_id'] is None:
             require(not person['expires_at'] or person['expires_at'] <= at, 'unverified owner of live entitlement')
+            require(
+                owner['status'] != 'ACTIVE' or owner['expiry'] <= at,
+                'unverified owner of live panel account',
+            )
             plan.fact(
                 'review.personal_code',
                 person['id'],
@@ -172,6 +177,8 @@ async def build(rage, panel, at, payment_zone, panel_precision):
             )
             plan.stats['review.personal_code'] += 1
             continue
+        user['remnawave_id'] = pid
+        user['lifetime_used_traffic_bytes'] = owner['lifetime_used_traffic_bytes']
         subscription(plan, person, user, owner, tariff_ids, squads, panel_precision)
     require(
         all(p['id'] in owners for p in panel_rows.values() if p['telegram_id'] is not None),
@@ -259,7 +266,7 @@ async def tariffs(plan, rage, squads):
 
 def subscription(plan, person, user, owner, tariffs, squads, precision):
     at = plan.at
-    require(re.fullmatch(r'[A-Za-z0-9_-]+', owner['short_uuid'] or ''), 'invalid personal code')
+    require(re.fullmatch(r'[A-Za-z0-9_-]{1,128}', owner['short_uuid'] or ''), 'invalid personal code')
     end = owner['expiry']
     panel_status = owner['status']
     require(panel_status in {'ACTIVE', 'EXPIRED', 'DISABLED', 'LIMITED'}, 'unknown panel status')
@@ -299,7 +306,7 @@ def subscription(plan, person, user, owner, tariffs, squads, precision):
             'short_uuid': owner['short_uuid'],
             'sync': person['synchronization_enabled'] is not False,
             'delivery': person['delivery_enabled'] is not False,
-            'review_expiry': end != owner['expiry'],
+            'review_expiry': end != owner['expiry'] or bool(active and panel_status == 'EXPIRED'),
             'lifetime': bool(person['lifetime_tester']),
         },
         is_trial=trial,
@@ -498,9 +505,11 @@ async def historical_rights(plan, rage, ids):
             state='active',
         )
     claims = defaultdict(set)
-    for u in plan.tables['users']:
-        if u['remnawave_id']:
-            claims[u['remnawave_id']].add(u['id'])
+    # Historical claims include quarantined identities that cannot be used at runtime.
+    for owner in await rage.fetch(
+        'SELECT user_id,limit_remna_user_id FROM remna_accounts WHERE limit_remna_user_id IS NOT NULL'
+    ):
+        claims[owner['limit_remna_user_id']].add(ids[owner['user_id']])
     for p in await rage.fetch("""SELECT d.id,d.user_id,d.revoked_at,l.remna_user_id,'profile' role FROM devices d
             JOIN remna_profile_links l ON l.device_id=d.id UNION ALL SELECT d.id,d.user_id,d.revoked_at,
             l.remna_user_id,'recovery' FROM devices d JOIN remna_recovery_links l ON l.device_id=d.id ORDER BY 5,1"""):

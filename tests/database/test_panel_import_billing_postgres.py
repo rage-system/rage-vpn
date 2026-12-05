@@ -468,3 +468,28 @@ async def test_cabinet_reports_partial_import_errors(postgres_database, monkeypa
         response = await route.sync_from_panel(route.SyncMode(mode='all'), admin=user, db=db)
         assert response.data['errors'] == int(ambiguous)
         assert response.success is (not ambiguous)
+
+
+@pytest.mark.parametrize(('panel_id', 'short'), [(9002, 'pinned'), (9001, 'changed')])
+async def test_single_tariff_sync_keeps_imported_identity(postgres_database, monkeypatch, panel_id, short):
+    svc = service(monkeypatch, [account(panel_id=panel_id, short=short)], multi=False)
+    async with postgres_session(postgres_database, TABLES) as db:
+        owner = await seed(db, user_panel_id=9001)
+        sub = Subscription(
+            user_id=owner.id,
+            remnawave_id=9001,
+            remnawave_short_uuid='pinned',
+            subscription_url='https://sub.vpnrage.ru/api/sub/pinned',
+            imported_panel_identity={'id': 9001, 'short_uuid': 'pinned', 'sync': True, 'review_expiry': False},
+            status='active',
+            end_date=END,
+        )
+        db.add(sub)
+        await db.commit()
+        stats = await svc.sync_users_from_panel(db, 'all')
+        await db.refresh(owner)
+        await db.refresh(sub)
+        assert stats == {'created': 0, 'updated': 0, 'deleted': 0, 'errors': 1}
+        assert owner.remnawave_id == sub.remnawave_id == 9001
+        assert sub.remnawave_short_uuid == 'pinned'
+        assert (sub.status, sub.end_date) == ('active', END)

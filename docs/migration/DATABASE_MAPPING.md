@@ -67,3 +67,21 @@
 Импортированная проводка `referral_ledger.kind='purchase'` сохраняет `payment_method=NULL` и `external_id=NULL`. Префикс `rage-reward:` присваивается новым покупкам за вознаграждения в Bedolaga. Для сверки исторических расходов используется соответствие `rage_import.facts` с видом `ledger`. [Перенос проводок](../../scripts/rage_migration/plan.py), [расчёт доступного остатка](../../app/services/referral_withdrawal_service.py)
 
 **Фильтр первой оплаты.** Импортёр выставляет `has_had_paid_subscription` по подтверждённым покупкам, а `has_made_first_topup` получает штатное начальное значение `false`. Новый экран использует второй флаг для фильтра методов оплаты. Если в админке у шлюза задано «только для повторной оплаты», такой шлюз может быть скрыт даже от клиента с исторической оплатой Rage. При штатном `first_topup_filter=any` обе группы видят метод при выполнении остальных условий. Успешная новая покупка за внешние средства устанавливает `has_made_first_topup=true`. [Источники признаков](../../scripts/rage_migration/people.sql), [модель пользователя](../../app/database/models.py), [фильтры](../../app/services/payment_method_config_service.py), [исполнение заказа](../../app/services/subscription_auto_purchase_service.py)
+
+## Управляющая запись и отдельные профили устройств
+
+Доказанная цепочка проходит через UUID владельца в Rage и UUID устройства. В Bedolaga `subscriptions.remnawave_id` остаётся id управляющей записи. Дополнительные панельные id доступны в закрытом `rage_import.facts` как `panel.profile` и `panel.recovery`. Для оператора следующий параметризованный SELECT на **восстановленной** Rage показывает принадлежность одному известному владельцу без токенов, short_uuid и VPN-ключей. Передавать $1 как параметр драйвера (UUID владельца). Отозванное устройство сохраняется в истории.
+
+```sql
+SELECT a.limit_remna_user_id AS control_panel_id, d.id AS device_id,
+       l.remna_user_id AS profile_panel_id, r.remna_user_id AS recovery_panel_id,
+       d.revoked_at
+FROM remna_accounts a
+LEFT JOIN devices d ON d.user_id=a.user_id
+LEFT JOIN remna_profile_links l ON l.device_id=d.id
+LEFT JOIN remna_recovery_links r ON r.device_id=d.id
+WHERE a.user_id=$1
+ORDER BY d.id;
+```
+
+Эта связь может быть «один ко многим». Её проверяют по числовому id панели, статусу, сроку, squad и признаку отзыва. Совпадение имени runtime_devices подтверждает все 11 160 основных соответствий на этом срезе. Выбор профиля по сходству имени, даты или описания для нового снимка правилами не предусмотрен. [Результаты и исключения](MIGRATION_VALIDATION.md#как-связан-управляющий-аккаунт-с-профилями)

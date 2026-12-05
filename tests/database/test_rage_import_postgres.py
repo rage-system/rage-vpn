@@ -260,3 +260,54 @@ async def test_import_guard_and_pin_prevent_panel_replacement(monkeypatch):
     with pytest.raises(RemnaWaveAPIError, match='read-only'):
         await RemnaWaveAPI._make_request(api, 'PATCH', '/api/users')
     api.session.request.assert_not_called()
+
+
+@pytest.mark.parametrize('imported', [True, False])
+async def test_migrated_login_keeps_panel_identity(postgres_database, monkeypatch, imported):
+    from aiogram.types import Chat, Message, User as TelegramUser
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.middlewares import auth
+
+    monkeypatch.setattr(settings, 'REMNAWAVE_READ_ONLY', False)
+    refresh = AsyncMock()
+    monkeypatch.setattr(auth, '_refresh_remnawave_description', refresh)
+    async with postgres_sessions(postgres_database, [User.__table__, Subscription.__table__], 1) as (db,):
+        owner = User(telegram_id=101, first_name='Before', status='active', remnawave_id=9001, balance_kopeks=207)
+        db.add(owner)
+        await db.flush()
+        end = datetime.now(UTC) + timedelta(days=3)
+        db.add(
+            Subscription(
+                user_id=owner.id,
+                status='active',
+                end_date=end,
+                remnawave_id=9001,
+                remnawave_short_uuid='original',
+                imported_panel_identity={'id': 9001, 'short_uuid': 'original', 'sync': False} if imported else None,
+            )
+        )
+        await db.commit()
+        user_id = owner.id
+        monkeypatch.setattr(auth, 'AsyncSessionLocal', async_sessionmaker(db.bind, expire_on_commit=False))
+        event = Message(
+            message_id=1,
+            date=datetime.now(UTC),
+            chat=Chat(id=101, type='private'),
+            from_user=TelegramUser(id=101, is_bot=False, first_name='After'),
+            text='/menu',
+        )
+
+        async def handler(event, data):
+            current = data['db_user']
+            assert current.id == user_id and current.balance_kopeks == 207
+            assert current.subscription.end_date == end and current.subscription.remnawave_short_uuid == 'original'
+            return current.first_name
+
+        assert await auth.AuthMiddleware()(handler, event, {}) == 'After'
+        await asyncio.sleep(0)
+        if imported:
+            refresh.assert_not_awaited()
+        else:
+            refresh.assert_awaited_once()
+        assert await db.scalar(select(func.count(User.id))) == 1

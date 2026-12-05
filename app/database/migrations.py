@@ -142,9 +142,22 @@ async def check_offline_import_guard() -> None:
     if engine.dialect.name == 'postgresql':
         async with engine.connect() as conn:
             if await conn.scalar(text("SELECT to_regclass('rage_import.run') IS NOT NULL")):
-                released = await conn.scalar(text('SELECT bool_and(runtime_released) FROM rage_import.run'))
+                released = await conn.scalar(
+                    text('SELECT count(*) = 1 AND bool_and(runtime_released) FROM rage_import.run')
+                )
                 if released is not True:
                     raise RuntimeError('База тестовой миграции Rage VPN закрыта для запуска бота')
+            elif await conn.scalar(
+                text("""
+                SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.subscriptions')
+                               AND attname='imported_panel_identity' AND NOT attisdropped)
+            """)
+            ) and await conn.scalar(
+                text("""
+                SELECT EXISTS (SELECT FROM public.subscriptions WHERE json_typeof(imported_panel_identity)='object')
+            """)
+            ):
+                raise RuntimeError('Отсутствует журнал миграции Rage VPN. Проверьте полноту восстановления БД.')
 
 
 async def run_alembic_upgrade() -> None:

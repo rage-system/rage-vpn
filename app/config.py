@@ -2853,10 +2853,10 @@ class Settings(BaseSettings):
 
     def is_platega_configured(self) -> bool:
         """Есть ли учётные данные провайдера — без учёта флага включения."""
-        return self.PLATEGA_MERCHANT_ID is not None and self.PLATEGA_SECRET is not None
+        return bool((self.PLATEGA_MERCHANT_ID or '').strip() and (self.PLATEGA_SECRET or '').strip())
 
     def is_platega_enabled(self) -> bool:
-        return self.PLATEGA_ENABLED and self.PLATEGA_MERCHANT_ID is not None and self.PLATEGA_SECRET is not None
+        return self.PLATEGA_ENABLED and self.is_platega_configured()
 
     def is_platega_recurrent_enabled(self) -> bool:
         return self.is_platega_enabled() and self.PLATEGA_RECURRENT_ENABLED
@@ -2958,21 +2958,16 @@ class Settings(BaseSettings):
 
     def is_freekassa_configured(self) -> bool:
         """Есть ли учётные данные провайдера — без учёта флага включения."""
-        return (
-            self.FREEKASSA_SHOP_ID is not None
-            and self.FREEKASSA_API_KEY is not None
-            and self.FREEKASSA_SECRET_WORD_1 is not None
-            and self.FREEKASSA_SECRET_WORD_2 is not None
+        return bool(
+            self.FREEKASSA_SHOP_ID
+            and self.FREEKASSA_SHOP_ID > 0
+            and (self.FREEKASSA_API_KEY or '').strip()
+            and (self.FREEKASSA_SECRET_WORD_1 or '').strip()
+            and (self.FREEKASSA_SECRET_WORD_2 or '').strip()
         )
 
     def is_freekassa_enabled(self) -> bool:
-        return (
-            self.FREEKASSA_ENABLED
-            and self.FREEKASSA_SHOP_ID is not None
-            and self.FREEKASSA_API_KEY is not None
-            and self.FREEKASSA_SECRET_WORD_1 is not None
-            and self.FREEKASSA_SECRET_WORD_2 is not None
-        )
+        return self.FREEKASSA_ENABLED and self.is_freekassa_configured()
 
     def get_freekassa_display_name(self) -> str:
         name = (self.FREEKASSA_DISPLAY_NAME or '').strip()
@@ -4480,6 +4475,12 @@ class Settings(BaseSettings):
         except (TypeError, ValueError):
             timeout = 30.0
         return max(1.0, timeout)
+
+    def get_telegram_webhook_secret(self) -> str | None:
+        secret = self.WEBHOOK_SECRET_TOKEN
+        if self.RAGE_CHAT_NAVIGATION and not re.fullmatch(r'[A-Za-z0-9_-]{1,256}', secret or ''):
+            raise ValueError('WEBHOOK_SECRET_TOKEN is required for the Rage Telegram webhook')
+        return secret
 
     def get_telegram_webhook_url(self) -> str | None:
         base_url = (self.WEBHOOK_URL or '').strip()

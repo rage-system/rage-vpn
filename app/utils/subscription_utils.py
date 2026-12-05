@@ -65,6 +65,13 @@ async def cleanup_duplicate_subscriptions(db: AsyncSession) -> int:
     return total_deleted
 
 
+def imported_panel_write_blocked(subscription: Subscription | None) -> bool:
+    identity = getattr(subscription, 'imported_panel_identity', None)
+    return isinstance(identity, dict) and (
+        identity.get('sync') is not True or identity.get('review_expiry') is not False
+    )
+
+
 def get_display_subscription_link(subscription: Subscription | None) -> str | None:
     if not subscription:
         return None

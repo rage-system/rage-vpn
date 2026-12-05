@@ -85,7 +85,9 @@ async def notify(db, order_id, amount='300.00', receipt='12345'):
         await db.rollback()
 
 
-@pytest.mark.parametrize('flow', ['new', 'expired', 'renew', 'trial', 'discount', 'review', 'url_failure'])
+@pytest.mark.parametrize(
+    'flow', ['new', 'expired', 'renew', 'trial', 'discount', 'review', 'panel_locked', 'panel_offline', 'url_failure']
+)
 async def test_direct_tariff_order(postgres_database, monkeypatch, gateway, flow):
     async with checkout(postgres_database, monkeypatch) as c:
         await ensure_payment_method_configs(c.db)
@@ -136,6 +138,20 @@ async def test_direct_tariff_order(postgres_database, monkeypatch, gateway, flow
         tariff = await c.db.get(Tariff, 1)
         tariff.period_prices = {'30': 50000}
         c.user.restriction_subscription = flow == 'review'
+        if flow == 'panel_offline':
+            from unittest.mock import Mock
+
+            from app.services.remnawave_retry_queue import remnawave_retry_queue
+            from app.services.subscription_service import SubscriptionService
+
+            async def unavailable(service, db, subscription, **kwargs):
+                await db.rollback()
+
+            retry = Mock()
+            monkeypatch.setattr(SubscriptionService, 'create_remnawave_user', unavailable)
+            monkeypatch.setattr(remnawave_retry_queue, 'enqueue', retry)
+        if flow == 'panel_locked':
+            c.sub.imported_panel_identity = {'sync': False, 'review_expiry': False}
         await c.db.commit()
         async with AsyncSession(c.db.bind, expire_on_commit=False) as other:
             assert not await notify(other, order_id, amount='299.99')
@@ -148,7 +164,7 @@ async def test_direct_tariff_order(postgres_database, monkeypatch, gateway, flow
         await c.db.refresh(c.user)
         await c.db.refresh(inviter)
         assert c.user.balance_kopeks == 123 and payment.is_paid
-        if flow == 'review':
+        if flow in {'review', 'panel_locked'}:
             assert payment.status == 'review' and payment.transaction_id is None and inviter.balance_kopeks == 300
             assert not list(await c.db.scalars(select(Transaction)))
             return
@@ -161,6 +177,13 @@ async def test_direct_tariff_order(postgres_database, monkeypatch, gateway, flow
         assert reward.referral_transaction_id == txn.id and inviter.balance_kopeks == 300 + reward.amount_kopeks
         sub = (await c.db.scalars(select(Subscription).where(Subscription.user_id == 1))).one()
         assert not sub.is_trial and sub.device_limit == 3
+        if flow == 'panel_offline':
+            await c.db.refresh(c.user, ['subscriptions'])
+            screen = await rage.payment_status(f'rage:payment:{payment_id}', c.user, c.db)
+            assert 'Ожидаем обновления доступа' in screen.text
+            assert not any(b.callback_data == 'connect' for row in screen.rows for b in row)
+            retry.assert_called_once_with(subscription_id=sub.id, user_id=1, action='create')
+            assert sub.pending_panel_expire_at == sub.end_date == c.end + timedelta(days=30)
         if flow in {'renew', 'discount'}:
             assert sub.end_date == c.end + timedelta(days=30)
         elif flow in {'new', 'expired'}:

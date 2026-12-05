@@ -11,7 +11,7 @@ from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMa
 from app.config import settings
 from app.localization.texts import get_texts
 from app.utils.formatters import format_days_declension
-from app.utils.subscription_utils import get_display_subscription_link
+from app.utils.subscription_utils import get_display_subscription_link, imported_panel_write_blocked
 
 from .brand import GUIDES, START_VIDEO
 
@@ -49,7 +49,13 @@ def lifetime(sub):
 
 def renewable(user):
     sub = user.subscription
-    return not (user.restriction_subscription or lifetime(sub) or (sub and sub.actual_status == 'disabled'))
+    return not (
+        settings.REMNAWAVE_READ_ONLY
+        or user.restriction_subscription
+        or lifetime(sub)
+        or imported_panel_write_blocked(sub)
+        or (sub and sub.actual_status == 'disabled')
+    )
 
 
 def expiry(end):

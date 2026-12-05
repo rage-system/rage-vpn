@@ -235,34 +235,25 @@ class AuthMiddleware(BaseMiddleware):
                     db_user.updated_at = datetime.now(UTC)
                     logger.info('💾 [Middleware] Профиль пользователя обновлен в middleware', user_id=user.id)
 
-                    if db_user.remnawave_id:
-                        description = settings.format_remnawave_user_description(
-                            full_name=db_user.full_name, username=db_user.username, telegram_id=db_user.telegram_id
-                        )
-                        asyncio.create_task(
-                            _refresh_remnawave_description(
-                                remnawave_id=db_user.remnawave_id,
-                                description=description,
-                                telegram_id=db_user.telegram_id,
-                            )
-                        )
-
-                    # Multi-tariff: sync all per-subscription panel users
+                    # A Telegram name change must not rewrite a pinned panel account by bare id.
+                    # Imported accounts are updated through the writer that verifies the short code.
+                    subscriptions = getattr(db_user, 'subscriptions', None) or []
+                    pinned = {
+                        sub.remnawave_id
+                        for sub in subscriptions
+                        if isinstance(getattr(sub, 'imported_panel_identity', None), dict)
+                    }
+                    panel_ids = {db_user.remnawave_id}
                     if settings.is_multi_tariff_enabled():
-                        description = settings.format_remnawave_user_description(
-                            full_name=db_user.full_name,
-                            username=db_user.username,
-                            telegram_id=db_user.telegram_id,
-                        )
-                        for sub in getattr(db_user, 'subscriptions', None) or []:
-                            if sub.remnawave_id and sub.remnawave_id != db_user.remnawave_id:
-                                asyncio.create_task(
-                                    _refresh_remnawave_description(
-                                        remnawave_id=sub.remnawave_id,
-                                        description=description,
-                                        telegram_id=db_user.telegram_id,
-                                    )
-                                )
+                        panel_ids.update(sub.remnawave_id for sub in subscriptions)
+                    if not settings.REMNAWAVE_READ_ONLY:
+                        for panel_id in panel_ids - pinned - {None}:
+                            description = settings.format_remnawave_user_description(
+                                full_name=db_user.full_name, username=db_user.username, telegram_id=db_user.telegram_id
+                            )
+                            asyncio.create_task(
+                                _refresh_remnawave_description(panel_id, description, db_user.telegram_id)
+                            )
 
                 data['db'] = db
                 data['db_user'] = db_user

@@ -21,6 +21,11 @@ async def validate(rage, panel, target, at, payment_zone):
     require(
         [tuple(r) for r in users] == [tuple(r) for r in source_users], 'per-user identity, balance or referral mismatch'
     )
+    unverified = await target.fetchval("""
+        SELECT count(*) FROM users u WHERE u.remnawave_id IS NOT NULL AND NOT EXISTS
+        (SELECT FROM subscriptions s WHERE s.user_id=u.id AND s.remnawave_id=u.remnawave_id)
+    """)
+    require(not unverified, 'panel owner without verified subscription')
     source_payments = await rage.fetch(
         """
         SELECT u.telegram_id,p.provider,p.provider_order_id,p.amount_minor,CASE WHEN p.paid_at_raw ~ '(Z|[+-][0-9]{2}(:?[0-9]{2})?)$' AND p.paid_at_raw ~ '[T ]'

@@ -16,6 +16,7 @@ from app.services.freekassa_service import FREEKASSA_PAYMENT_SYSTEMS, freekassa_
 from app.services.payment_method_config_service import get_enabled_methods_for_user
 from app.services.referral_service import referral_payment_reward
 from app.services.referral_withdrawal_service import referral_withdrawal_service
+from app.utils.subscription_utils import imported_panel_write_blocked
 from app.utils.user_utils import get_effective_referral_commission_percent
 
 
@@ -87,6 +88,8 @@ class RageTariffOrder:
             user.id == self.user_id
             and user.status == 'active'
             and not user.restriction_subscription
+            and not settings.REMNAWAVE_READ_ONLY
+            and not imported_panel_write_blocked(sub)
             and tariff.is_available_for_promo_group(group.id if group else None)
             and self.subscription_id == getattr(sub, 'id', None)
             and (
