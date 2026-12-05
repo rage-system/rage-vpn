@@ -2917,6 +2917,7 @@
 - `docs/migration/SOURCE_VERSIONS.md` — файл
 - `docs/migration/STATUS.md` — файл
 - `docs/migration/TEST_PLAN.md` — файл
+- `docs/migration/TEST_STAND.md` — файл
 - `docs/migration/USER_FLOWS.md` — файл
 - `docs/migration/audit/`
 - `docs/migration/stage2.env.example` — файл
