@@ -157,7 +157,7 @@ class FreekassaPaymentMixin:
         db: AsyncSession,
         *,
         merchant_id: int,
-        amount: float,
+        amount: str | float,
         order_id: str,
         sign: str,
         intid: str,
@@ -209,6 +209,15 @@ class FreekassaPaymentMixin:
                 return False
             payment = locked
 
+            from app.services.rage_tariff_order import finish_provider_payment, is_direct_payment, receipt_matches
+
+            direct = is_direct_payment(payment)
+            if direct:
+                if not receipt_matches(payment, merchant_id, amount, intid, payment.currency):
+                    return False
+                if payment.status == 'paid_waiting':
+                    return await finish_provider_payment(db, payment, getattr(self, 'bot', None))
+
             # Re-check is_paid from the locked row
             if payment.is_paid:
                 logger.info('Freekassa webhook: платеж уже обработан order_id', order_id=order_id)
@@ -243,6 +252,8 @@ class FreekassaPaymentMixin:
             await db.flush()
 
             # Финализируем платеж (начисляем баланс, создаем транзакцию)
+            if direct:
+                return await finish_provider_payment(db, payment, getattr(self, 'bot', None))
             finalized = await self._finalize_freekassa_payment(db, payment, intid=intid, trigger='webhook')
             if not finalized:
                 await db.rollback()
@@ -475,10 +486,16 @@ class FreekassaPaymentMixin:
             logger.warning('Freekassa payment not found: id', local_payment_id=local_payment_id)
             return None
 
+        from app.services.rage_tariff_order import finish_provider_payment, is_direct_payment, receipt_matches
+
+        direct = is_direct_payment(payment)
+        if direct and payment.status == 'paid_waiting':
+            await finish_provider_payment(db, payment, getattr(self, 'bot', None))
+
         if payment.is_paid:
             return {
                 'payment': payment,
-                'status': 'success',
+                'status': payment.status if direct else 'success',
                 'is_paid': True,
             }
 
@@ -532,6 +549,18 @@ class FreekassaPaymentMixin:
                         # ID заказа на стороне FK (fk_order_id или id)
                         fk_intid = str(target_order.get('fk_order_id') or target_order.get('id'))
 
+                        if direct and (
+                            target_order.get('merchant_order_id') != payment.order_id
+                            or not receipt_matches(
+                                payment,
+                                freekassa_service.shop_id,
+                                target_order.get('amount'),
+                                target_order.get('fk_order_id'),
+                                target_order.get('currency'),
+                            )
+                        ):
+                            return {'payment': payment, 'status': payment.status, 'is_paid': payment.is_paid}
+
                         # Inline field updates — NO intermediate commit that would release FOR UPDATE lock
                         payment.status = 'success'
                         payment.is_paid = True
@@ -544,13 +573,19 @@ class FreekassaPaymentMixin:
                         await db.flush()
 
                         # Финализируем
-                        await self._finalize_freekassa_payment(
-                            db,
-                            payment,
-                            intid=fk_intid,
-                            trigger='api_check',
-                        )
+                        if direct:
+                            await finish_provider_payment(db, payment, getattr(self, 'bot', None))
+                        else:
+                            await self._finalize_freekassa_payment(
+                                db,
+                                payment,
+                                intid=fk_intid,
+                                trigger='api_check',
+                            )
         except Exception as e:
+            if direct:
+                await db.rollback()
+                await db.refresh(payment)
             logger.error('Error checking Freekassa payment status', e=e)
 
         return {

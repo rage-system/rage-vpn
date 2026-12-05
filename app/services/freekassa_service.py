@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import time
 import urllib.request
 from typing import Any
@@ -59,6 +60,8 @@ FREEKASSA_IPS: set[str] = {
     '178.154.197.79',
     '51.250.54.238',
 }
+
+FREEKASSA_PAYMENT_SYSTEMS = {'freekassa_sbp': 44, 'freekassa_card': 36, 'freekassa': None}
 
 API_BASE_URL = 'https://api.fk.life/v1'
 
@@ -181,15 +184,22 @@ class FreekassaService:
         sign_string = f'{self.shop_id}:{final_amount}:{self.secret1}:{currency}:{order_id}'
         return hashlib.md5(sign_string.encode()).hexdigest()
 
-    def verify_webhook_signature(self, shop_id: int, amount: float, order_id: str, sign: str) -> bool:
+    def verify_webhook_signature(self, shop_id: int, amount: str | float, order_id: str, sign: str) -> bool:
         """
         Проверяет подпись webhook уведомления.
         Формат: MD5(shop_id:amount:secret2:order_id)
         """
-        # Приводим amount к int, если это целое число
-        final_amount = int(amount) if float(amount).is_integer() else amount
-        expected_sign = hashlib.md5(f'{shop_id}:{final_amount}:{self.secret2}:{order_id}'.encode()).hexdigest()
-        return hmac.compare_digest(sign.lower(), expected_sign.lower())
+        # Verify the original form field. Also accept the equivalent representation
+        # without trailing fractional zeros used by older Bedolaga invoices.
+        raw = str(amount)
+        amounts = {raw}
+        if re.fullmatch(r'[0-9]{1,10}\.[0-9]{1,2}', raw):
+            amounts.add(raw.rstrip('0').rstrip('.'))
+        for signed_amount in amounts:
+            expected = hashlib.md5(f'{shop_id}:{signed_amount}:{self.secret2}:{order_id}'.encode()).hexdigest()
+            if hmac.compare_digest(sign.lower(), expected):
+                return True
+        return False
 
     def verify_webhook_ip(self, ip: str) -> bool:
         """Проверяет, что IP входит в разрешенный список Freekassa."""
@@ -329,7 +339,7 @@ class FreekassaService:
         # Генерируем подпись HMAC-SHA256
         params['signature'] = self._generate_api_signature(params)
 
-        logger.info('Freekassa API create_order params', params=params)
+        logger.info('Creating FreeKassa order', order_id=order_id)
 
         try:
             async with (
@@ -341,15 +351,14 @@ class FreekassaService:
                     timeout=aiohttp.ClientTimeout(total=30),
                 ) as response,
             ):
-                text = await response.text()
-                logger.info('Freekassa API response', text=text)
+                logger.info('FreeKassa create order response', order_id=order_id, status=response.status)
 
                 data = await response.json()
 
                 # Проверяем на ошибку - API может вернуть error или type=error
                 error_msg = data.get('error') or data.get('message')
                 if response.status != 200 or data.get('type') == 'error' or error_msg:
-                    logger.error('Freekassa create_order error', data=data)
+                    logger.error('FreeKassa order rejected', order_id=order_id, status=response.status)
                     raise Exception(f'Freekassa API error: {error_msg or "Unknown error"}')
 
                 return data
@@ -395,7 +404,7 @@ class FreekassaService:
         }
         params['signature'] = self._generate_api_signature(params)
 
-        logger.debug('Freekassa get_order_status params', params=params)
+        logger.debug('Checking FreeKassa order', order_id=order_id)
 
         try:
             async with (
@@ -407,8 +416,7 @@ class FreekassaService:
                     timeout=aiohttp.ClientTimeout(total=30),
                 ) as response,
             ):
-                text = await response.text()
-                logger.debug('Freekassa get_order_status response', text=text)
+                logger.debug('FreeKassa status response', order_id=order_id, status=response.status)
                 return await response.json()
         except aiohttp.ClientError as e:
             logger.exception('Freekassa API connection error', error=e)

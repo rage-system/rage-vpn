@@ -9,6 +9,7 @@ from aiogram.filters import Command
 from app.config import settings
 from app.database.crud.freekassa import get_user_freekassa_payments
 from app.database.crud.referral import get_referral_purchase_counts
+from app.database.crud.tariff import get_tariff_by_id
 from app.database.crud.user import get_user_by_telegram_id
 from app.database.database import AsyncSessionLocal
 from app.handlers.menu import build_main_menu_keyboard
@@ -19,7 +20,7 @@ from app.services.gift_purchase_service import is_gift_enabled
 from app.services.referral_service import referral_payment_reward
 from app.services.referral_withdrawal_service import referral_withdrawal_service
 from app.services.user_cart_service import user_cart_service
-from app.states import PromoCodeStates
+from app.states import BalanceStates, PromoCodeStates
 from app.utils.user_utils import get_effective_referral_commission_percent
 
 from . import screens
@@ -52,6 +53,17 @@ LEGACY_ACTIONS = {
     'promo:cabinet',
     'subscription_connect',
     'menu_referrals',
+    'menu_balance',
+    'balance_topup',
+}
+PURCHASE_ENTRIES = {
+    'menu_buy',
+    'subscription_purchase',
+    'subscription_upgrade',
+    'subscription_extend',
+    'simple_subscription_purchase',
+    'simple_subscription_confirm_purchase',
+    'simple_subscription_pay_with_balance',
 }
 PREFIXES = ('rage:', 'ob:', 'acct:', 'rn:', 'ref:', 'xpay:', 'xcheck', 'gift:recovery_', 'mk:', 'bp:')
 
@@ -70,6 +82,7 @@ async def referrals(user, db, bot):
             [types.InlineKeyboardButton(text='Пригласить друзей', switch_inline_query='invite')],
             [button('QR-код', 'referral_show_qr')],
             [button('Статистика и настройки', 'rage:ref_details')],
+            [button('История операций', 'balance_history')],
             back(),
         ]
     )
@@ -121,11 +134,18 @@ async def invite(query: types.InlineQuery):
 
 async def more(user, db):
     keyboard = await build_main_menu_keyboard(user, db, extra_features=True)
-    primary = {'menu_trial', 'menu_referrals', 'menu_promocode', 'subscription_connect', 'back_to_menu'}
+    primary = {
+        'menu_balance',
+        'balance_topup',
+        'menu_trial',
+        'menu_referrals',
+        'menu_promocode',
+        'subscription_connect',
+        'back_to_menu',
+    }
+    primary.update(PURCHASE_ENTRIES)
     if not screens.renewable(user):
-        primary.update(
-            {'menu_buy', 'simple_subscription_purchase', 'return_to_saved_cart', 'subscription_resume_checkout'}
-        )
+        primary.update({'return_to_saved_cart', 'subscription_resume_checkout'})
     link = screens.active_link(user.subscription)
     rows = [
         [b for b in row if b.callback_data not in primary and not b.web_app and not (link and b.url == link)]
@@ -134,7 +154,7 @@ async def more(user, db):
     if await is_gift_enabled(db) and not any(b.callback_data == 'subscription_gift' for row in rows for b in row):
         rows.append([button('Подарить подписку', 'subscription_gift')])
     latest = await get_user_freekassa_payments(db, user.id, limit=1)
-    if latest and latest[0].is_pending:
+    if latest and (latest[0].is_pending or latest[0].status in {'review', 'paid_waiting'}):
         rows.insert(0, [button('Проверить последний счёт', f'rage:payment:{latest[0].id}')])
     return Screen(
         '⚡ <b>Ещё</b>\n\nВыберите раздел.',
@@ -186,6 +206,17 @@ async def navigate(callback, db_user, db, state):
             await get_servers_display_names(sub.connected_squads, db_user.language) if sub else 'Подписка не выбрана.'
         )
         screen = Screen('🌍 <b>Серверы подписки</b>\n' + names, [back()])
+    elif action == 'menu_balance':
+        screen = Screen(
+            '💳 <b>Вознаграждения</b>',
+            [
+                [button('Реферальная программа', 'acct:referral')],
+                [button('История операций', 'balance_history')],
+                back(),
+            ],
+        )
+    elif action in PURCHASE_ENTRIES or action == 'balance_topup' or action.startswith('topup_'):
+        screen = await renewal('acct:renew', callback, db_user, db, state)
     elif action == 'rage:more':
         screen = await more(db_user, db)
     elif action == 'rage:ref_details':
@@ -277,6 +308,15 @@ async def command(message, db_user, state):
     await render(message.bot, message.chat.id, screen.text, screen.markup, asset=screen.asset)
 
 
+async def leave_old_topup(message, db_user, state):
+    await state.clear()
+    if db_user and message.chat.id == db_user.telegram_id and db_user.status == 'active':
+        screen = Screen(
+            'Сумму рассчитает бот. Выберите срок подписки.', [[button('Открыть заказ', 'acct:renew')], back()]
+        )
+        await render(message.bot, message.chat.id, screen.text, screen.markup)
+
+
 async def guard_native_purchase(handler, event, data):
     """Apply the account's purchase restriction also to previously displayed native checkout buttons."""
     user = data.get('db_user')
@@ -297,11 +337,36 @@ async def guard_native_purchase(handler, event, data):
         if user and not screens.renewable(user):
             await event.answer('Покупка для этой подписки недоступна.', show_alert=True)
             return None
+    # An already displayed balance confirmation may still have a valid native FSM.
+    # Require fresh consent to the payment method for a regular Rage tariff.
+    if (
+        callback.__name__ in {'confirm_tariff_purchase', 'confirm_tariff_extend'}
+        and not settings.is_multi_tariff_enabled()
+    ):
+        parts = (event.data or '').split(':')
+        index = 1 if callback.__name__ == 'confirm_tariff_purchase' else 2
+        if len(parts) > index and parts[index].isascii() and parts[index].isdigit() and len(parts[index]) <= 10:
+            tariff = await get_tariff_by_id(data['db'], int(parts[index]))
+            if tariff and not (
+                tariff.is_daily or tariff.can_purchase_custom_days() or tariff.can_purchase_custom_traffic()
+            ):
+                await navigate(
+                    event.model_copy(update={'data': f'rage:plan:{tariff.id}'}).as_(event.bot),
+                    user,
+                    data['db'],
+                    data['state'],
+                )
+                return None
     return await handler(event, data)
 
 
 def register_handlers(dp: Dispatcher):
     dp.callback_query.middleware(guard_native_purchase)
     dp.message.register(command, Command('menu', 'cancel', 'help'), F.chat.type == 'private')
-    dp.callback_query.register(navigate, F.data.in_(LEGACY_ACTIONS) | F.data.startswith(PREFIXES))
+    dp.callback_query.register(
+        navigate, F.data.in_(LEGACY_ACTIONS | PURCHASE_ENTRIES) | F.data.startswith((*PREFIXES, 'topup_'))
+    )
+    dp.message.register(
+        leave_old_topup, BalanceStates.waiting_for_amount, F.chat.type == 'private', F.text, ~F.text.startswith('/')
+    )
     dp.inline_query.register(invite)

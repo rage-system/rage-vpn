@@ -13,6 +13,7 @@ from app.database.models import User
 from app.keyboards.inline import get_back_keyboard
 from app.keyboards.topup_amounts import get_topup_amount_keyboard
 from app.localization.texts import get_texts
+from app.services.freekassa_service import FREEKASSA_PAYMENT_SYSTEMS
 from app.services.payment_service import PaymentService
 from app.states import BalanceStates
 from app.utils.decorators import error_handler
@@ -23,8 +24,14 @@ logger = structlog.get_logger(__name__)
 
 
 FREEKASSA_SUB_METHODS = {
-    'freekassa_sbp': {'payment_system_id': 44, 'get_name': settings.get_freekassa_sbp_display_name},
-    'freekassa_card': {'payment_system_id': 36, 'get_name': settings.get_freekassa_card_display_name},
+    'freekassa_sbp': {
+        'payment_system_id': FREEKASSA_PAYMENT_SYSTEMS['freekassa_sbp'],
+        'get_name': settings.get_freekassa_sbp_display_name,
+    },
+    'freekassa_card': {
+        'payment_system_id': FREEKASSA_PAYMENT_SYSTEMS['freekassa_card'],
+        'get_name': settings.get_freekassa_card_display_name,
+    },
 }
 
 

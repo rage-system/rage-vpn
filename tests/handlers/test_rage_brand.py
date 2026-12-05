@@ -277,6 +277,7 @@ def test_unavailable_icon_only_affects_that_label(bot, monkeypatch):
 async def test_new_and_renewal_form_use_matching_art_and_button_styles(bot, monkeypatch):
     from app.handlers.rage import checkout
 
+    monkeypatch.setattr(checkout, 'payment_options', AsyncMock(return_value={'freekassa_sbp': 'СБП'}))
     for status in (None, 'active'):
         user, tariff = account(status)
         monkeypatch.setattr(checkout, 'get_tariffs_for_user', AsyncMock(return_value=[tariff]))

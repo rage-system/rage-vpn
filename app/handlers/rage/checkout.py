@@ -1,6 +1,7 @@
-"""Read-only renewal form. Bedolaga owns the checkout, cart and payment confirmation."""
+"""Fixed-price purchase and renewal form for the Rage Telegram storefront."""
 
 import re
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from html import escape
 from secrets import token_hex
@@ -8,16 +9,34 @@ from secrets import token_hex
 from app.config import settings
 from app.database.crud.subscription import should_carry_trial_remaining_days
 from app.database.crud.tariff import get_tariffs_for_user
-from app.handlers.subscription.tariff_purchase import select_tariff_period
+from app.database.crud.user import lock_user_for_pricing
+from app.services.checkout_squad_validation import CheckoutSquadsUnavailableError, validate_checkout_squads
+from app.services.cispay_recurrent_guard import has_conflicting_cispay
+from app.services.rage_tariff_order import RageTariffOrder, create_invoice, fulfill, payment_options
 from app.services.tariff_purchase_devices import DeviceSelectionError, resolve_purchase_device_selection
 from app.services.tariff_purchase_quote import PurchaseQuoteError, calculate_purchase_quote
 from app.utils.fsm_selection import mutate_fsm_if_current
 
+from .payment import payment_status
 from .screens import Screen, back, button, expiry, money, renewable, stale, support
 
 
 async def renewal(action, callback, user, db, state):
-    if not renewable(user):
+    order = action.startswith('rage:order:')
+    method = None
+    if order:
+        form_state = await state.get_state()
+        form_data = await state.get_data()
+        saved = form_data.get('rage_quote') or {}
+        parts = action.split(':')
+        if len(parts) != 4:
+            return stale()
+        method, token = parts[2:]
+        if token != saved.get('token') or saved.get('expires', 0) <= datetime.now(UTC).timestamp():
+            return stale()
+        action = saved['selection']
+        user = await lock_user_for_pricing(db, user.id)
+    if user.status != 'active' or not renewable(user):
         return Screen('Для этой подписки покупка недоступна.', [[support()], back()])
     sub = user.subscription
     tariffs = await get_tariffs_for_user(db, user.promo_group_id)
@@ -26,16 +45,8 @@ async def renewal(action, callback, user, db, state):
     if settings.is_multi_tariff_enabled():
         return Screen(
             'Выберите подписку или тариф.',
-            [[button('Мои подписки', 'my_subscriptions')], [button('Тарифы', 'menu_buy')], back()],
+            [[button('Мои подписки', 'my_subscriptions')], [button('Тарифы', 'tariff_list')], back()],
         )
-    order = action.startswith('rage:order:')
-    if order:
-        form_state = await state.get_state()
-        form_data = await state.get_data()
-        saved = form_data.get('rage_quote') or {}
-        if action != 'rage:order:' + saved.get('token', '') or saved.get('expires', 0) <= datetime.now(UTC).timestamp():
-            return stale()
-        action = saved['selection']
     if action == 'acct:renew':
         tariff = next((item for item in tariffs if sub and item.id == sub.tariff_id), None)
         if not tariff and len(tariffs) > 1:
@@ -58,7 +69,9 @@ async def renewal(action, callback, user, db, state):
         or tariff.can_purchase_custom_days()
         or (sub and sub.tariff_id and sub.tariff_id != tariff.id)
     ):
-        return Screen('Параметры этого тарифа доступны в каталоге.', [[button('Открыть тарифы', 'menu_buy')], back()])
+        return Screen(
+            'Параметры этого тарифа доступны в каталоге.', [[button('Открыть тарифы', 'tariff_list')], back()]
+        )
     periods = sorted(int(p) for p in (tariff.period_prices or {}))
     if not periods:
         return Screen('Для тарифа пока нет доступных периодов.', [[support()], back()])
@@ -77,31 +90,39 @@ async def renewal(action, callback, user, db, state):
         return stale()
     pricing = quote.pricing
     selection = f'rage:quote:{tariff.id}:{period}:{count}'
-    terms = [sub.id if sub else None, sub.end_date.isoformat() if sub and sub.end_date else None, pricing.final_total]
+    if not order:
+        token = token_hex(8)
+    purchase = RageTariffOrder.from_quote(token, user, tariff, sub, period, quote)
+    terms = [asdict(purchase), sub.end_date.isoformat() if sub and sub.end_date else None]
+    options = await payment_options(db, user, pricing.final_total)
     if order:
         if terms != saved['terms']:
             return Screen(
                 'Условия заказа изменились. Проверьте стоимость ещё раз.', [[button('Пересчитать', selection)], back()]
             )
-        if not await mutate_fsm_if_current(
-            state,
-            form_state,
-            form_data,
-            updates={
-                'rage_quote': None,
-                'tariff_device_selection': {'tariff_id': tariff.id, 'limit': count} if devices.selectable else None,
-            },
-        ):
+        if method not in options:
+            return Screen('Этот способ оплаты сейчас недоступен.', [[button('Вернуться к заказу', selection)], back()])
+        if method not in {'free', 'rewards'}:
+            if await has_conflicting_cispay(db, user_id=user.id, subscription_id=sub.id if sub else 0):
+                return Screen('Для этой подписки уже оформлен автоплатёж.', [[support()], back()])
+            try:
+                await validate_checkout_squads(tariff.allowed_squads)
+            except CheckoutSquadsUnavailableError as error:
+                return Screen(error.message, [[support()], back()])
+        if not await mutate_fsm_if_current(state, form_state, form_data, updates={'rage_quote': None}):
             return stale()
-        await select_tariff_period(
-            callback.model_copy(update={'data': f'tariff_period:{tariff.id}:{period}'}).as_(callback.bot),
-            user,
-            db,
-            state,
-        )
-        return None
+        if method in {'free', 'rewards'}:
+            if await fulfill(db, purchase, user):
+                text = '✅ Подписка оформлена.'
+                if purchase.amount:
+                    text += f' Списано вознаграждений: {money(purchase.amount)}.'
+                return Screen(text, [[button('👤 Личный кабинет', 'dashboard')]])
+            return Screen(
+                'Не удалось оформить подписку. Проверьте условия заказа.', [[button('Пересчитать', selection)], back()]
+            )
+        payment = await create_invoice(db, purchase, user, method)
+        return await payment_status(f'rage:payment:{payment.id}', user, db)
 
-    token = token_hex(8)
     await state.update_data(
         restored_tariff_checkout=None,
         rage_quote=dict(
@@ -136,14 +157,18 @@ async def renewal(action, callback, user, db, state):
             row.append(button('+', f'rage:quote:{tariff.id}:{period}:{count + 1}'))
         rows.append(row)
     rows.append([button('🎟 Ввести промокод', 'rage:quote_promo')])
-    label = 'Оплатить с баланса' if user.balance_kopeks >= pricing.final_total else 'Перейти к оплате'
-    rows.extend(
-        [[button(label if pricing.final_total else 'Активировать', 'rage:order:' + token, style='success')], back()]
-    )
+    for key, label in options.items():
+        rows.append([button(label, f'rage:order:{key}:{token}', style='success')])
+    if not options:
+        rows.append([support()])
+    rows.append(back())
+    prompt = 'Выберите способ оплаты.' if pricing.final_total else 'Подтвердите активацию.'
+    if not options:
+        prompt = 'Сейчас нет доступных способов оплаты.'
     return Screen(
         ('🔄 <b>Продлить подписку</b>' if sub else '🛒 <b>Купить подписку</b>')
         + f'\n\n💎 Тариф: {escape(tariff.name)}\nПериод: {period} дн.\nУстройства: {count or "∞"}\n'
-        f'Цена: {price}\nСрок после оплаты: {expiry(until + timedelta(days=period))}\nБаланс: {money(user.balance_kopeks)}',
+        f'Цена: {price}\nСрок после оплаты: {expiry(until + timedelta(days=period))}\n\n{prompt}',
         rows,
         'rage-renew.png' if sub else None,
     )

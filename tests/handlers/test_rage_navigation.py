@@ -243,26 +243,30 @@ async def test_foreign_button_never_reads_owner_or_renders(state, monkeypatch):
 
 async def test_quote_reprices_and_invalidates_previous_payment_button(state, monkeypatch):
     user, tariff = account(balance=25000)
+    monkeypatch.setattr(checkout, 'lock_user_for_pricing', AsyncMock(return_value=user))
     monkeypatch.setattr(checkout, 'get_tariffs_for_user', AsyncMock(return_value=[tariff]))
-    native = AsyncMock()
-    monkeypatch.setattr(checkout, 'select_tariff_period', native)
+    native = AsyncMock(return_value=True)
+    monkeypatch.setattr(checkout, 'fulfill', native)
+    monkeypatch.setattr(checkout, 'payment_options', AsyncMock(return_value={'rewards': 'Оплатить вознаграждениями'}))
     form = await checkout.renewal('acct:renew', tap('acct:renew'), user, None, state)
     assert 'Цена: 249 ₽' in form.text
-    assert form.rows[-2][0].text == 'Оплатить с баланса'
+    assert form.rows[-2][0].text == 'Оплатить вознаграждениями'
     old = actions(form)[-2][0]
     form = await checkout.renewal('rage:quote:1:90:3', tap('test'), user, None, state)
-    assert form.rows[-2][0].text == 'Перейти к оплате' and 'Устройства: 3' in form.text
+    assert form.rows[-2][0].text == 'Оплатить вознаграждениями' and 'Устройства: 3' in form.text
     assert 'устарела' in (await checkout.renewal(old, tap(old), user, None, state)).text
     current = actions(form)[-2][0]
-    assert await checkout.renewal(current, tap(current), user, None, state) is None
-    assert native.await_args.args[0].data == 'tariff_period:1:90'
-    assert (await state.get_data())['tariff_device_selection']['limit'] == 3
+    assert 'оформлена' in (await checkout.renewal(current, tap(current), user, None, state)).text
+    order = native.await_args.args[1]
+    assert (order.tariff_id, order.period_days, order.device_limit) == (1, 90, 3)
     assert 'устарела' in (await checkout.renewal(current, tap(current), user, None, state)).text
     native.assert_awaited_once()
 
 
 async def test_admission_catalog_and_changed_price(state, monkeypatch):
     user, tariff = account()
+    monkeypatch.setattr(checkout, 'lock_user_for_pricing', AsyncMock(return_value=user))
+    monkeypatch.setattr(checkout, 'payment_options', AsyncMock(return_value={'freekassa_card': 'Карта'}))
     other = Tariff(id=2, name='Other')
     monkeypatch.setattr(checkout, 'get_tariffs_for_user', AsyncMock(return_value=[tariff, other]))
     assert actions(await checkout.renewal('acct:renew', tap('test'), user, None, state))[:2] == [
@@ -385,7 +389,6 @@ async def test_extras_keep_roles_and_categories(monkeypatch):
     screen = await navigation.more(user, None)
     assert actions(screen) == [
         ['rage:payment:8'],
-        ['menu_balance'],
         ['admin_panel'],
         ['subscription_gift'],
         ['rage:notifications'],
@@ -592,8 +595,8 @@ async def test_cancel_only_current_checkout(current, deleted, state, monkeypatch
 async def test_old_period_opens_fresh_form_without_purchase(state, monkeypatch):
     user, tariff = account()
     monkeypatch.setattr(checkout, 'get_tariffs_for_user', AsyncMock(return_value=[tariff]))
-    native = AsyncMock()
-    monkeypatch.setattr(checkout, 'select_tariff_period', native)
+    native = AsyncMock(return_value=True)
+    monkeypatch.setattr(checkout, 'fulfill', native)
     display = AsyncMock()
     monkeypatch.setattr(navigation, 'edit_screen', display)
     monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
@@ -637,7 +640,7 @@ def test_private_command_menu_exposes_legacy_commands_and_preserves_admin_comman
 async def test_paid_invoice_links_to_active_subscription(monkeypatch):
     from app.handlers.rage import payment
 
-    invoice = SimpleNamespace(user_id=10, is_success=True, amount_kopeks=20101)
+    invoice = SimpleNamespace(user_id=10, is_success=True, status='success', amount_kopeks=20101)
     monkeypatch.setattr(payment, 'get_freekassa_payment_by_id', AsyncMock(return_value=invoice))
     assert ['connect'] in actions(await payment.payment_status('rage:payment:1', account('active')[0], None))
     assert ['connect'] not in actions(await payment.payment_status('rage:payment:1', account('disabled')[0], None))
@@ -668,3 +671,31 @@ async def test_profile_distinguishes_missing_device_count_from_zero(payload, exp
     monkeypatch.setattr(RemnaWaveService, 'get_api_client', client)
     user, _ = account('active')
     assert await get_current_devices_count(user, user.subscription) == expected
+
+
+@pytest.mark.parametrize(
+    ('handler_name', 'action'),
+    [
+        ('confirm_tariff_purchase', 'tariff_confirm:1:30:old'),
+        ('confirm_tariff_extend', 'tariff_ext_confirm:5:1:30'),
+    ],
+)
+async def test_old_balance_confirmation_requires_fresh_payment_choice(handler_name, action, state, monkeypatch):
+    user, tariff = account('active')
+    monkeypatch.setattr(navigation, 'get_tariff_by_id', AsyncMock(return_value=tariff))
+    display = AsyncMock()
+    monkeypatch.setattr(navigation, 'navigate', display)
+    native = AsyncMock()
+    callback = SimpleNamespace(__name__=handler_name, __module__='app.handlers.subscription.tariff_purchase')
+    await navigation.guard_native_purchase(
+        native,
+        tap(action),
+        {
+            'handler': SimpleNamespace(callback=callback),
+            'db_user': user,
+            'db': None,
+            'state': state,
+        },
+    )
+    native.assert_not_awaited()
+    assert display.await_args.args[0].data == 'rage:plan:1'

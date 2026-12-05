@@ -20,6 +20,7 @@ from app.database.crud.subscription import extend_subscription
 from app.database.crud.transaction import create_transaction
 from app.database.crud.user import subtract_user_balance
 from app.database.models import (
+    FreekassaPayment,
     GuestPurchase,
     GuestPurchaseStatus,
     PaymentMethod,
@@ -47,6 +48,8 @@ from app.services.gift_purchase_service import (
     quote_gift_purchase,
 )
 from app.services.pricing_engine import PricingEngine, pricing_engine
+from app.services.rage_tariff_order import RageTariffOrder
+from app.services.referral_withdrawal_service import REWARD_PREFIX
 from app.services.subscription_checkout_service import clear_subscription_checkout_draft
 from app.services.subscription_purchase_service import (
     MiniAppSubscriptionPurchaseService,
@@ -835,6 +838,8 @@ async def _auto_purchase_tariff(
     *,
     bot: Bot | None = None,
     checkout_identity: dict | None = None,
+    rage_order: RageTariffOrder | None = None,
+    provider_payment: FreekassaPayment | None = None,
 ) -> bool:
     """Автоматическая покупка периодного тарифа из сохранённой корзины."""
     # Lazy imports to avoid circular dependency
@@ -948,13 +953,16 @@ async def _auto_purchase_tariff(
                 db, user.id, tariff_id, include_inactive=True
             )
 
-    if existing_subscription is not None:
+    if existing_subscription is not None or rage_order:
         from app.services.cispay_recurrent_guard import require_no_cispay
 
         try:
-            await require_no_cispay(db, user_id=user.id, subscription_id=existing_subscription.id)
+            await require_no_cispay(
+                db, user_id=user.id, subscription_id=existing_subscription.id if existing_subscription else 0
+            )
         except ValueError:
-            await db.commit()
+            if not rage_order:
+                await db.commit()
             return False
 
     if (
@@ -974,10 +982,15 @@ async def _auto_purchase_tariff(
     checkout_external_id = _saved_tariff_checkout_external_id(
         user.id, checkout_identity if checkout_identity is not None else cart_data
     )
+    method = PaymentMethod.FREEKASSA if provider_payment else PaymentMethod.BALANCE
+    if rage_order:
+        if not rage_order.matches(user, tariff, existing_subscription):
+            return False
+        checkout_external_id = provider_payment.order_id if provider_payment else REWARD_PREFIX + rage_order.token
     previous = await db.scalar(
         select(Transaction.id).where(
             Transaction.external_id == checkout_external_id,
-            Transaction.payment_method == PaymentMethod.BALANCE.value,
+            Transaction.payment_method == method.value,
         )
     )
     if previous is not None:
@@ -994,7 +1007,11 @@ async def _auto_purchase_tariff(
         )
         return False
 
-    if device_checkout:
+    if rage_order:
+        device_limit = rage_order.device_limit
+        final_price = rage_order.amount
+        consume_promo = bool(rage_order.promo_percent)
+    elif device_checkout:
         from types import SimpleNamespace
 
         from app.database.models import TariffPurchaseIntent
@@ -1057,7 +1074,9 @@ async def _auto_purchase_tariff(
                 else {}
             ),
         )
-    final_price = result.final_total
+    if not rage_order:
+        final_price = result.final_total
+        consume_promo = result.promo_offer_discount > 0
     if 'confirmed_total_kopeks' in cart_data and (
         final_price != cart_data['confirmed_total_kopeks']
         or user.restriction_subscription
@@ -1067,9 +1086,14 @@ async def _auto_purchase_tariff(
     ):
         return False
 
-    consume_promo = result.promo_offer_discount > 0
+    wallet_charge = 0 if provider_payment else final_price
+    if rage_order and wallet_charge:
+        from app.services.referral_withdrawal_service import referral_withdrawal_service
 
-    if final_price > 0 and user.balance_kopeks < final_price:
+        stats = await referral_withdrawal_service.get_referral_balance_stats(db, user.id)
+        if stats['available_referral'] < wallet_charge:
+            return False
+    if wallet_charge > 0 and user.balance_kopeks < wallet_charge:
         logger.info(
             '🔁 Автопокупка тарифа: у пользователя недостаточно средств (<)',
             format_user_id=_format_user_id(user),
@@ -1106,7 +1130,8 @@ async def _auto_purchase_tariff(
 
         conversion_candidate = await resolve_trial_conversion_candidate(db, user.id, tariff.id)
     atomic_purchase = (
-        device_checkout
+        rage_order is not None
+        or device_checkout
         or managed_purchase
         or bool((existing_subscription and existing_subscription.is_trial) or conversion_candidate)
     )
@@ -1116,7 +1141,7 @@ async def _auto_purchase_tariff(
         success = await subtract_user_balance(
             db,
             user,
-            final_price,
+            wallet_charge,
             description,
             consume_promo_offer=consume_promo,
             mark_as_paid_subscription=True,
@@ -1133,7 +1158,7 @@ async def _auto_purchase_tariff(
             type=TransactionType.SUBSCRIPTION_PAYMENT,
             amount_kopeks=final_price,
             description=description,
-            payment_method=PaymentMethod.BALANCE,
+            payment_method=method,
             external_id=checkout_external_id,
             is_completed=False,
             commit=False,
@@ -1259,6 +1284,13 @@ async def _auto_purchase_tariff(
                 charged_kopeks=final_price,
             )
         )
+    if provider_payment:
+        from app.services.rage_tariff_order import credit_inviter
+
+        provider_payment.transaction_id = transaction.id
+        provider_payment.status = 'success'
+        user.has_made_first_topup = True
+        await credit_inviter(db, user, transaction, final_price)
     transaction.is_completed = True
     transaction.completed_at = datetime.now(UTC)
     await db.commit()
@@ -1268,7 +1300,7 @@ async def _auto_purchase_tariff(
         amount_kopeks=final_price,
         user_id=purchase_user_id,
         type=TransactionType.SUBSCRIPTION_PAYMENT,
-        payment_method=PaymentMethod.BALANCE,
+        payment_method=method,
         external_id=checkout_external_id,
         description=description,
     )
@@ -1299,8 +1331,9 @@ async def _auto_purchase_tariff(
             )
 
     # Очищаем корзину (per-subscription if subscription_id is in cart)
-    await _delete_cart_for_subscription(user.id, cart_data)
-    await clear_subscription_checkout_draft(user.id)
+    if not rage_order:
+        await _delete_cart_for_subscription(user.id, cart_data)
+        await clear_subscription_checkout_draft(user.id)
 
     # Уведомление администраторам (не зависит от наличия bot)
     try:
@@ -1334,6 +1367,8 @@ async def _auto_purchase_tariff(
                 'AUTO_PURCHASE_SUBSCRIPTION_SUCCESS',
                 '✅ Подписка на {period} автоматически оформлена после пополнения баланса.',
             ).format(period=period_label)
+            if rage_order:
+                message = f'✅ Подписка на {period_label} оформлена.'
             if settings.is_multi_tariff_enabled() and tariff_name_for_label:
                 message += (
                     get_texts(getattr(user, 'language', None) or settings.DEFAULT_LANGUAGE)

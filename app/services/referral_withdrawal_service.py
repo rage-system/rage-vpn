@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database.models import (
+    PaymentMethod,
     ReferralEarning,
     Transaction,
     TransactionType,
@@ -82,6 +83,9 @@ def localize_withdrawal_detail(value: str, language: str = 'ru') -> str:
         if match := re.fullmatch(pattern, value):
             return texts.t(key, default).format(**match.groupdict())
     return value
+
+
+REWARD_PREFIX = 'rage-reward:'
 
 
 class ReferralWithdrawalService:
@@ -153,6 +157,7 @@ class ReferralWithdrawalService:
                 Transaction.type.in_([TransactionType.SUBSCRIPTION_PAYMENT.value, TransactionType.WITHDRAWAL.value]),
                 Transaction.is_completed == True,
                 Transaction.created_at >= first_earning_date,
+                Transaction.payment_method.is_distinct_from(PaymentMethod.FREEKASSA.value),
             )
         )
         return abs(result.scalar() or 0)
@@ -186,7 +191,7 @@ class ReferralWithdrawalService:
         """
         Получает полную статистику реферального баланса.
 
-        Доступный реферальный баланс = min(баланс кошелька, заработано - выведено - в ожидании).
+        Доступный реферальный баланс = min(баланс кошелька, заработано - выведено - в ожидании - оплачено вознаграждениями).
         Партнёр не может вывести больше, чем реально лежит в кошельке (User.balance_kopeks),
         и не больше, чем заработал минус уже выведенные/замороженные средства.
         """
@@ -205,7 +210,15 @@ class ReferralWithdrawalService:
         referral_spent = min(spending_after_earning, total_earned)
 
         # Реферальное право: сколько заработано минус выведено/заморожено
-        referral_entitlement = max(0, total_earned - withdrawn - pending)
+        rewards_used = await db.scalar(
+            select(func.coalesce(func.sum(-Transaction.amount_kopeks), 0)).where(
+                Transaction.user_id == user_id,
+                Transaction.type == TransactionType.SUBSCRIPTION_PAYMENT.value,
+                Transaction.is_completed.is_(True),
+                Transaction.external_id.startswith(REWARD_PREFIX),
+            )
+        )
+        referral_entitlement = max(0, total_earned - withdrawn - pending - rewards_used)
 
         # Доступный реферальный баланс: мин(кошелёк, реферальное право)
         # Нельзя вывести больше, чем лежит в кошельке
@@ -222,7 +235,7 @@ class ReferralWithdrawalService:
             'total_earned': total_earned,  # Всего заработано с рефералов
             'own_deposits': own_deposits,  # Собственные пополнения
             'spending': spending,  # Потрачено на подписки и пр.
-            'referral_spent': referral_spent,  # Сколько реф. баланса потрачено (аналитика)
+            'referral_spent': max(referral_spent, rewards_used),  # Сколько реф. баланса потрачено (аналитика)
             'withdrawn': withdrawn,  # Уже выведено
             'pending': pending,  # На рассмотрении
             'available_referral': available_referral,  # Доступно реф. баланса

@@ -92,7 +92,7 @@
 
 | Ключи набора | Применение в новом чате |
 |---|---|
-| profile, name, id, referrals, balance | Шапка и строки профиля, переход в кабинет, оплата из кошелька и вывод |
+| profile, name, id, referrals, balance | Шапка и строки профиля, переход в кабинет, кнопки СБП, карты, оплаты вознаграждениями и вывода |
 | subscription, tariff_info, tariff, phone, active, expiry | Блоки подписки, тарифа, HWID, статуса и срока, копирование ссылки, QR, подтверждение настройки |
 | devices, connect, connect_header, install, ios, android, windows, macos | Устройства, выбор платформы, установка, заголовок инструкции и кнопка открытия приложения |
 | renew, promo, referral, support, about, back, delete, buy | Продление, ввод кода, приглашение, поддержка, сведения, возврат, отключение и докупка |

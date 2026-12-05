@@ -1242,7 +1242,6 @@ def create_payment_router(bot: Bot, payment_service: PaymentService) -> APIRoute
             # Преобразуем типы
             try:
                 merchant_id_int = int(merchant_id)
-                amount_float = float(amount)
                 cur_id_int = int(cur_id) if cur_id else None
             except ValueError:
                 logger.warning('Freekassa webhook: неверный формат параметров')
@@ -1259,7 +1258,7 @@ def create_payment_router(bot: Bot, payment_service: PaymentService) -> APIRoute
                 success = await payment_service.process_freekassa_webhook(
                     db,
                     merchant_id=merchant_id_int,
-                    amount=amount_float,
+                    amount=str(amount),
                     order_id=order_id,
                     sign=sign,
                     intid=intid,

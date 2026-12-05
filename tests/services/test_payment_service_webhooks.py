@@ -1669,3 +1669,20 @@ async def test_process_yookassa_webhook_rejects_without_api_client(monkeypatch: 
     assert result is False
     get_payment_mock.assert_not_awaited()
     create_mock.assert_not_awaited()
+
+
+def test_freekassa_signed_amount_preserves_kopeks_and_legacy_integer(monkeypatch):
+    import hashlib
+
+    from app.services.freekassa_service import FreekassaService
+
+    service = FreekassaService()
+    monkeypatch.setattr(service, '_secret2', 'synthetic')
+
+    def signature(amount):
+        return hashlib.md5(f'42:{amount}:synthetic:order'.encode()).hexdigest()
+
+    assert service.verify_webhook_signature(42, '300.00', 'order', signature('300.00'))
+    assert service.verify_webhook_signature(42, '300.00', 'order', signature('300'))
+    assert not service.verify_webhook_signature(42, '300.01', 'order', signature('300'))
+    assert not service.verify_webhook_signature(42, '1.2e10', 'order', signature('1.2e1'))

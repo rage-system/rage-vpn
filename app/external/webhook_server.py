@@ -270,11 +270,9 @@ class WebhookServer:
                 logger.error('Ошибка парсинга Freekassa form-data', error=e)
                 return web.Response(text='NO', status=400)
 
-            logger.info('Freekassa webhook data', value=dict(form_data))
-
             # Извлекаем параметры
             merchant_id = int(form_data.get('MERCHANT_ID', 0))
-            amount = float(form_data.get('AMOUNT', 0))
+            amount = str(form_data.get('AMOUNT', ''))
             order_id = form_data.get('MERCHANT_ORDER_ID', '')
             sign = form_data.get('SIGN', '')
             intid = form_data.get('intid', '')
