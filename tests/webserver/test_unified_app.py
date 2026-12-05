@@ -207,3 +207,17 @@ async def test_unified_app_docs_enabled_with_alias(monkeypatch: pytest.MonkeyPat
 
     redoc_response = await redoc_route.endpoint()  # type: ignore[func-returns-value]
     assert b'ReDoc' in redoc_response.body  # type: ignore[attr-defined]
+
+
+@pytest.mark.anyio
+async def test_browser_payment_returns_only_open_bot(monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+
+    app = _build_unified_app(monkeypatch, False)
+    app.state.bot.me.return_value = SimpleNamespace(username='example_test_bot')
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='https://test.invalid') as client:
+        for path in ('/payment-success', '/payment-failed'):
+            for method in ('GET', 'HEAD'):
+                response = await client.request(method, path, params={'return': 'https://other.invalid'})
+                assert response.status_code == 302 and response.headers['location'] == 'https://t.me/example_test_bot'
+    assert not app.state.payment_service.mock_calls

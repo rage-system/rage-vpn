@@ -259,7 +259,10 @@ async def navigate(callback, db_user, db, state):
     elif action == 'rage:notifications' or action.startswith('rage:pref:'):
         screen = await preferences(action, db_user, db)
     elif action.startswith('rage:payment:'):
-        screen = await payment_status(action, db_user, db)
+        await callback.answer('Проверяем статус заказа…')
+        screen = await payment_status(action, db_user, db, check_with_provider=True, bot=callback.bot)
+        await edit_screen(callback, screen.text, screen.markup, asset=screen.asset)
+        return
     elif action.startswith('rage:cancel_cart:'):
         cart = await user_cart_service.get_user_cart(db_user.id)
         if (

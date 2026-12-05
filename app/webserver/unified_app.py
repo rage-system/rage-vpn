@@ -175,6 +175,13 @@ def create_unified_app(
 
         app.include_router(rage_delivery_router)
 
+    @app.api_route('/payment-success', methods=['GET', 'HEAD'], include_in_schema=False)
+    @app.api_route('/payment-failed', methods=['GET', 'HEAD'], include_in_schema=False)
+    async def return_to_bot() -> RedirectResponse:
+        # The browser return only navigates. Settlement requires authenticated provider evidence.
+        username = (await bot.me()).username
+        return RedirectResponse(f'https://t.me/{username}', status_code=302, headers={'Cache-Control': 'no-store'})
+
     app.state.bot = bot
     app.state.dispatcher = dispatcher
     app.state.payment_service = payment_service

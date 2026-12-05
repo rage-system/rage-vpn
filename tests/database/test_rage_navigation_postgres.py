@@ -332,7 +332,18 @@ async def test_methods_follow_available_gateways(postgres_database, monkeypatch,
 
 
 @pytest.mark.parametrize(
-    'channel', ['webhook', 'api', 'timeout', 'disputed', 'trial_conversion', 'telegram_error', 'muted']
+    'channel',
+    [
+        'webhook',
+        'api',
+        'timeout',
+        'disputed',
+        'trial_conversion',
+        'telegram_error',
+        'muted',
+        'first_check',
+        'check_mismatch',
+    ],
 )
 async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway, channel):
     from app.database.models import PlategaPayment
@@ -352,6 +363,8 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
         enable_platega(monkeypatch)
         monkeypatch.setattr(settings, 'ENABLE_NOTIFICATIONS', channel == 'webhook')
         monkeypatch.setattr(settings, 'RAGE_PAYMENT_RECEIPTS_ENABLED', channel != 'muted')
+        if channel == 'first_check':
+            await c.db.delete(c.sub)
         if channel == 'trial_conversion':
             c.sub.status = 'trial'
             c.sub.is_trial = True
@@ -362,6 +375,7 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
         c.user.referred_by_id = inviter.id
         c.user.balance_kopeks = 123
         await c.db.commit()
+        await c.db.refresh(c.user, ['subscriptions'])
         state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
         for _ in range(2):
             form = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
@@ -405,7 +419,9 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
             {'payload': 'platega:other'},
         ):
             assert not await webhook(c.db, callback | bad)
-        assert c.end == await c.db.scalar(select(Subscription.end_date).where(Subscription.id == 10))
+        assert (None if channel == 'first_check' else c.end) == await c.db.scalar(
+            select(Subscription.end_date).where(Subscription.id == 10)
+        )
         if channel == 'disputed':
             assert await webhook(c.db, callback | {'status': 'DISPUTED'})
             assert await webhook(c.db, callback)
@@ -413,8 +429,32 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
             assert payment.status == 'review' and payment.is_paid and not payment.transaction_id
             processor.bot.send_message.assert_not_awaited()
             assert not list(await c.db.scalars(select(Transaction)))
-            assert c.end == await c.db.scalar(select(Subscription.end_date).where(Subscription.id == 10))
+            assert (None if channel == 'first_check' else c.end) == await c.db.scalar(
+                select(Subscription.end_date).where(Subscription.id == 10)
+            )
             return
+        if channel in ('first_check', 'check_mismatch'):
+            await c.db.refresh(c.user)
+            await c.db.refresh(c.user, ['subscriptions'])
+            price = 301 if channel == 'check_mismatch' else 300
+            remote = dict(
+                id=external,
+                status='CONFIRMED',
+                paymentDetails={'amount': price, 'currency': 'RUB'},
+                payload=callback['payload'],
+            )
+            get = AsyncMock(return_value=remote)
+            monkeypatch.setattr(PlategaService, 'get_transaction', get)
+            checked = await payment_status(status_key, c.user, c.db, check_with_provider=True, bot=processor.bot)
+            get.assert_awaited_once_with(external)
+            if channel == 'check_mismatch':
+                assert 'сумма отличается' in checked.text and payment.status == 'review'
+                assert not payment.transaction_id and not list(await c.db.scalars(select(Transaction)))
+                return
+            assert 'подтверждена' in checked.text
+            assert c.user.subscription and not c.user.subscription.is_trial
+            # A later webhook must observe exactly the same completed purchase.
+            c.sub = c.user.subscription
         if channel == 'api':
             get_status = AsyncMock(
                 return_value=dict(
@@ -443,7 +483,7 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
             )
             assert confirmation['reply_markup'].inline_keyboard[-1][0].callback_data == status_key
         assert c.user.balance_kopeks == 123
-        if channel == 'trial_conversion':
+        if channel in ('first_check', 'trial_conversion'):
             assert not c.sub.is_trial and c.sub.status == 'active'
         else:
             assert c.sub.end_date == c.end + timedelta(days=30)

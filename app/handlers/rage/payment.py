@@ -1,4 +1,4 @@
-"""Render a new checkout's local webhook state without polling or re-submitting a payment."""
+"""Show the checkout status and reconcile a personal invoice on an explicit check."""
 
 from datetime import UTC, datetime
 
@@ -53,7 +53,7 @@ async def latest_payment_action(db, user_id):
     return f'rage:payment:{row.prefix}{row.id}' if row else None
 
 
-async def payment_status(action, user, db):
+async def payment_status(action, user, db, *, check_with_provider=False, bot=None):
     payment_id = action.removeprefix('rage:payment:')
     pg = payment_id.startswith('pg:')
     if pg:
@@ -64,18 +64,41 @@ async def payment_status(action, user, db):
     payment = await get_payment(db, int(payment_id))
     if not payment or payment.user_id != user.id or (pg and not is_direct_payment(payment)):
         return stale()
+    feedback = None
+    hide_invoice = False
+    if (
+        check_with_provider
+        and pg
+        and payment.platega_transaction_id
+        and not payment.is_paid
+        and payment.status in {'PENDING', 'INPROGRESS', 'EXPIRED', 'CANCELED', 'FAILED'}
+    ):
+        from app.services.payment_service import PaymentService
+
+        result = await PaymentService(bot).get_platega_payment_status(db, payment.id)
+        await db.refresh(payment)
+        await db.refresh(user, ['subscriptions'])
+        hide_invoice = not result or not result.get('accepted')
+        if not result or not result.get('remote'):
+            feedback = 'Platega пока не ответила. Если деньги списаны, повторно оплачивать не нужно.'
+        elif not result.get('accepted'):
+            feedback = (
+                'Данные Platega расходятся с заказом. Требуется сверка в поддержке. Повторно оплачивать не нужно.'
+            )
+        else:
+            feedback = 'Статус проверен в Platega. Ожидаем подтверждения платежа.'
     if (
         payment.status == 'paid_waiting'
         and payment.is_paid
         and is_direct_payment(payment)
-        and payment.metadata_json['order'].get('kind') == 'add_devices'
+        and (check_with_provider or payment.metadata_json['order'].get('kind') == 'add_devices')
     ):
-        # A previous authenticated receipt already recorded the money. Reconcile only its device limit.
+        # Resume fulfillment of an already authenticated payment under its existing receipt lock.
         try:
             await finish_provider_payment(db, payment, None)
         except Exception as error:
             logger.warning(
-                'Device limit reconciliation deferred', payment_id=int(payment_id), error_type=type(error).__name__
+                'Rage order reconciliation deferred', payment_id=int(payment_id), error_type=type(error).__name__
             )
             await db.rollback()
         await db.refresh(payment)
@@ -85,7 +108,9 @@ async def payment_status(action, user, db):
     success = (payment.status == 'CONFIRMED' and payment.is_paid) if pg else payment.is_success
     rows = []
     if payment.status == 'review':
-        status = f'Заказ №{payment.id} требует сверки. Обратитесь в поддержку.'
+        status = f'Заказ №{payment.id} требует сверки. Обратитесь в поддержку. Повторно оплачивать не нужно.'
+        if pg and (payment.callback_payload or {}).get('review_reason') == 'amount_mismatch':
+            status = 'Platega подтвердила платёж, но сумма отличается от цены заказа. Обратитесь в поддержку. Повторно оплачивать не нужно.'
     elif pg and payment.status == 'CREATE_NOT_SENT' and not payment.is_paid:
         status = 'Не удалось соединиться с Platega для создания счёта. Можно выбрать способ оплаты ещё раз.'
         order = payment.metadata_json['order']
@@ -106,10 +131,12 @@ async def payment_status(action, user, db):
         if active_link(user.subscription):
             rows.append([button('Подключить устройство', 'connect')])
     elif payment.status.lower() in {'pending', 'inprogress'} and not payment.is_paid:
-        if payment.expires_at and payment.expires_at <= datetime.now(UTC):
+        if hide_invoice:
+            status = feedback
+        elif payment.expires_at and payment.expires_at <= datetime.now(UTC):
             status = 'Срок счёта истёк. Если деньги списаны, обратитесь в поддержку.'
         else:
-            status = 'Ожидаем подтверждение платежа.'
+            status = feedback or 'Ожидаем подтверждение платежа.'
             url = payment.redirect_url if pg else payment.payment_url
             if url and not user.restriction_topup:
                 rows.append([InlineKeyboardButton(text='Открыть счёт', url=url)])

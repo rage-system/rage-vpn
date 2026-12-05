@@ -857,11 +857,18 @@ class PlategaPaymentMixin:
             from app.services.rage_tariff_order import finish_provider_payment
 
             payment = await get_platega_payment_by_id_for_update(db, local_payment_id)
+            accepted = False
             if remote_payload:
-                await apply_status(db, payment, remote_payload, getattr(self, 'bot', None), from_api=True)
+                accepted = await apply_status(db, payment, remote_payload, getattr(self, 'bot', None), from_api=True)
             if payment.status == 'paid_waiting':
                 await finish_provider_payment(db, payment, getattr(self, 'bot', None))
-            return {'payment': payment, 'status': payment.status, 'is_paid': payment.is_paid, 'remote': remote_payload}
+            return {
+                'payment': payment,
+                'status': payment.status,
+                'is_paid': payment.is_paid,
+                'remote': remote_payload,
+                'accepted': accepted,
+            }
 
         if remote_payload:
             remote_status = str(remote_payload.get('status') or '').upper()

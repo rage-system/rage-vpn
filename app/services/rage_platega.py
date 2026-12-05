@@ -139,13 +139,27 @@ async def apply_status(db, payment, payload, bot, *, from_api=False):
         if (
             details.get('currency') != payment.currency
             or not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,2})?', amount)
-            or Decimal(amount) * 100 != payment.amount_kopeks
             or (
                 not from_api
                 and payload.get('paymentMethod') is not None
                 and str(payload['paymentMethod']) != str(payment.payment_method_code)
             )
         ):
+            return False
+        mismatch = Decimal(amount) * 100 != payment.amount_kopeks
+        refunded = from_api and (
+            payload.get('fullyRefunded') or payload.get('refundedAmount') not in (0, 0.0, '0', '0.00', None)
+        )
+        if mismatch or refunded:
+            if from_api and not payment.is_paid and not payment.transaction_id:
+                payment.status = 'review'
+                payment.callback_payload = {
+                    'id': external_id,
+                    'status': status,
+                    'paymentDetails': details,
+                    'review_reason': 'refund' if refunded else 'amount_mismatch',
+                }
+                await db.commit()
             return False
         if payment.transaction_id:
             return True
