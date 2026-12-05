@@ -94,7 +94,10 @@ def get_display_subscription_link(subscription: Subscription | None) -> str | No
             or subscription.remnawave_short_uuid != identity['short_uuid']
         ):
             return None
-        return 'https://sub.vpnrage.ru/api/sub/' + identity['short_uuid']
+        public_code = identity.get('public_code', identity['short_uuid'])
+        if not isinstance(public_code, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', public_code):
+            return None
+        return 'https://sub.vpnrage.ru/api/sub/' + public_code
     base_link = getattr(subscription, 'subscription_url', None)
 
     if settings.is_happ_cryptolink_mode():

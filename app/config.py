@@ -1242,6 +1242,7 @@ class Settings(BaseSettings):
     RAGE_CHAT_NAVIGATION: bool = False
     RAGE_CUSTOM_EMOJI_ENABLED: bool = False
     RAGE_CLIENT_IMPORT_ENABLED: bool = False
+    RAGE_DELIVERY_PROXY_TOKEN: str = ''
     RAGE_SUBSCRIPTION_ORIGIN: str = 'https://sub.vpnrage.ru'
     MAIN_MENU_MODE: str = 'default'  # 'default' | 'cabinet'
     # Rich-меню (Bot API 10.1): заголовки, таблица подписок, details-блоки, tg-time.

@@ -1,0 +1,39 @@
+# Import inside "route" on the subscription host ahead of the generic native handler.
+# Argument is a private file defining @personal_scope with exact selected owner/profile
+# paths AND their /* suffixes. Include the manager URL even when the displayed URL differs.
+# The auth upstream uses authenticated TLS or a private local tunnel.
+(rage_personal_links) {
+    import {args[0]}
+    handle @personal_scope {
+        route {
+            @valid path_regexp personal ^/api/sub/([A-Za-z0-9_-]{1,128})$
+            handle @valid {
+                route {
+                    @bad_method not method GET HEAD
+                    respond @bad_method 405
+                    request_header -X-Rage-Managed
+                    request_header -X-Rage-Target
+                    forward_auth {$RAGE_AUTH_UPSTREAM} {
+                        uri /internal/rage/delivery
+                        header_up X-Rage-Auth {$RAGE_DELIVERY_PROXY_TOKEN}
+                        header_up X-Rage-Code {re.personal.1}
+                        header_up X-Rage-Passthrough {args[1]}
+                        copy_headers X-Rage-Target X-Rage-Managed
+                    }
+                    @managed header X-Rage-Managed 1
+                    request_header @managed -X-Hwid
+                    rewrite * {http.request.header.X-Rage-Target}
+                    reverse_proxy {$RAGE_NATIVE_SUBPAGE} {
+                        header_up -X-Rage-Target
+                        header_up -X-Rage-Auth
+                        header_up -X-Rage-Code
+                        header_up -X-Rage-Managed
+                        header_up -X-Rage-Passthrough
+                        header_down Cache-Control "private, no-store"
+                    }
+                }
+            }
+            respond 404
+        }
+    }
+}

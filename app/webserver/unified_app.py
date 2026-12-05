@@ -170,6 +170,11 @@ def create_unified_app(
 
     app = _create_base_app(lifespan=lifespan)
 
+    if settings.RAGE_DELIVERY_PROXY_TOKEN:
+        from .rage_delivery import router as rage_delivery_router
+
+        app.include_router(rage_delivery_router)
+
     app.state.bot = bot
     app.state.dispatcher = dispatcher
     app.state.payment_service = payment_service

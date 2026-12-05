@@ -1,0 +1,19 @@
+-- Opt-in operational data for the subscription origin. Install after the offline import.
+BEGIN;
+CREATE SCHEMA IF NOT EXISTS rage_delivery;
+REVOKE ALL ON SCHEMA rage_delivery FROM PUBLIC;
+CREATE TABLE IF NOT EXISTS rage_delivery.aliases (
+    code_hash text PRIMARY KEY CHECK (code_hash ~ '^[0-9a-f]{64}$'),
+    subscription_id integer NOT NULL REFERENCES public.subscriptions(id) ON DELETE CASCADE,
+    panel_id bigint NOT NULL CHECK (panel_id > 0),
+    enabled boolean NOT NULL,
+    UNIQUE (panel_id)
+);
+CREATE INDEX IF NOT EXISTS rage_delivery_alias_subscription ON rage_delivery.aliases(subscription_id);
+-- Reservations survive an ambiguous upstream POST. A retry reconciles them against Remnawave.
+CREATE TABLE IF NOT EXISTS rage_delivery.pending_devices (
+    subscription_id integer NOT NULL REFERENCES public.subscriptions(id) ON DELETE CASCADE,
+    hwid text NOT NULL CHECK (hwid ~ '^RG1=[0-9a-f]{60}$'),
+    PRIMARY KEY (subscription_id, hwid)
+);
+COMMIT;

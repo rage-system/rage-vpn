@@ -178,6 +178,8 @@ def cabinet(user, invited, rewards, device_count):
         if user.promo_offer_discount_expires_at:
             text += ' · до ' + expiry(user.promo_offer_discount_expires_at)
     rows = []
+    if url and (sub.imported_panel_identity is None or sub.imported_panel_identity.get('public_code')):
+        rows.append([InlineKeyboardButton(text='Моя подписка', copy_text=CopyTextButton(text=url))])
     if renewable(user):
         rows.append([button('🔄 Продлить подписку' if sub else 'Купить подписку', 'acct:renew')])
     rows.extend([[button('📱 Устройства', 'devices')], [button('🎟 Промокод', 'promo:cabinet')]])
