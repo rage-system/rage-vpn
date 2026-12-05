@@ -83,7 +83,12 @@ async def lookup(db, code):
     row = (await db.execute(LOOKUP, {'code': fingerprint})).mappings().one_or_none()
     if row is not None:
         return row
-    if await db.scalar(text('SELECT EXISTS(SELECT FROM rage_delivery.aliases WHERE code_hash=:h)'), {'h': fingerprint}):
+    if await db.scalar(
+        text(
+            'SELECT EXISTS(SELECT FROM rage_delivery.aliases WHERE code_hash=:h UNION ALL SELECT FROM rage_delivery.guards WHERE code_hash=:h)'
+        ),
+        {'h': fingerprint},
+    ):
         raise Unavailable
     native = (await db.execute(NATIVE, {'code': code})).mappings().one_or_none()
     if native is None:

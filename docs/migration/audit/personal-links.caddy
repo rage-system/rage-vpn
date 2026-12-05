@@ -24,6 +24,9 @@
                     request_header @managed -X-Hwid
                     rewrite * {http.request.header.X-Rage-Target}
                     reverse_proxy {$RAGE_NATIVE_SUBPAGE} {
+                        header_up Host sub.vpnrage.ru
+                        header_up X-Real-IP {http.request.remote.host}
+                        header_up X-Forwarded-Proto https
                         header_up -X-Rage-Target
                         header_up -X-Rage-Auth
                         header_up -X-Rage-Code

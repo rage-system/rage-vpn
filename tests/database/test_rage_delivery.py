@@ -155,6 +155,9 @@ async def test_personal_delivery(postgres_database):
             panel.people[10].active_internal_squads = []
             first = await plan(ids[0])
             async with maker() as db:
+                assert await enrol(db, panel, ids[0], guard=first['fingerprint']) == {'guarded': True}
+                with pytest.raises(Unavailable):
+                    await ask('key10')
                 prepared = await enrol(db, panel, ids[0], prepare=first['fingerprint'])
             assert prepared['devices_copied'] == 1 and panel.posts == 1
             panel.posts = 0

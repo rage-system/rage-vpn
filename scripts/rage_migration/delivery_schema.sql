@@ -10,6 +10,12 @@ CREATE TABLE IF NOT EXISTS rage_delivery.aliases (
     UNIQUE (panel_id)
 );
 CREATE INDEX IF NOT EXISTS rage_delivery_alias_subscription ON rage_delivery.aliases(subscription_id);
+-- Guard a previously unusable manager URL before granting its first native groups.
+CREATE TABLE IF NOT EXISTS rage_delivery.guards (
+    subscription_id integer PRIMARY KEY REFERENCES public.subscriptions(id) ON DELETE CASCADE,
+    code_hash text UNIQUE NOT NULL CHECK (code_hash ~ '^[0-9a-f]{64}$'),
+    panel_id bigint UNIQUE NOT NULL
+);
 -- Reservations survive an ambiguous upstream POST. A retry reconciles them against Remnawave.
 CREATE TABLE IF NOT EXISTS rage_delivery.pending_devices (
     subscription_id integer NOT NULL REFERENCES public.subscriptions(id) ON DELETE CASCADE,

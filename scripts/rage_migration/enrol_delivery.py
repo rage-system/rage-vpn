@@ -38,11 +38,11 @@ async def inventory(api, pid):
     return native_devices(payload, pid)
 
 
-async def enrol(db, api, sid, approval=None, scope=None, prepare=None, terms=None):
+async def enrol(db, api, sid, approval=None, scope=None, prepare=None, terms=None, guard=None):
     async with db.begin():
-        if not (approval or prepare):
+        if not (approval or prepare or guard):
             await db.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'))
-        query = text(SUBSCRIPTION + (' FOR UPDATE OF s FOR SHARE OF u,t' if approval or prepare else ''))
+        query = text(SUBSCRIPTION + (' FOR UPDATE OF s FOR SHARE OF u,t' if approval or prepare or guard else ''))
         row = (await db.execute(query, {'sid': sid})).mappings().one_or_none()
         require(row, 'missing active entitlement')
         pin = row['imported_panel_identity'] or {}
@@ -182,8 +182,23 @@ async def enrol(db, api, sid, approval=None, scope=None, prepare=None, terms=Non
             with open(scope, 'x', opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
                 paths = [path for code in sorted(aliases) for path in (f'/api/sub/{code}', f'/api/sub/{code}/*')]
                 out.write('@personal_scope path ' + ' '.join(paths) + '\n')
+        guard_row = {'sid': sid, 'h': code_hash(p.short_uuid), 'pid': owner}
+        guard_exists = text(
+            'SELECT EXISTS(SELECT FROM rage_delivery.guards WHERE subscription_id=:sid AND code_hash=:h AND panel_id=:pid)'
+        )
+        if guard:
+            require(
+                guard == proof and not native_groups and not pin.get('public_code'), 'manager is not a blank candidate'
+            )
+            await db.execute(
+                text('INSERT INTO rage_delivery.guards VALUES (:sid,:h,:pid) ON CONFLICT DO NOTHING'), guard_row
+            )
+            require(await db.scalar(guard_exists, guard_row), 'manager guard conflict')
+            return {'guarded': True}
         if prepare:
             require(prepare == proof and not approval, 'preparation fingerprint changed')
+            if not native_groups:
+                require(await db.scalar(guard_exists, guard_row), 'guard the manager URL before granting access')
             # Copy only device identities already registered to this owner's original profiles.
             # When a response is lost, a new dry-run observes completed writes before retry.
             for key in sorted(missing):
@@ -267,6 +282,10 @@ async def enrol(db, api, sid, approval=None, scope=None, prepare=None, terms=Non
                 'groups': json.dumps(sorted(groups)),
             },
         )
+        await db.execute(
+            text('DELETE FROM rage_delivery.guards WHERE subscription_id=:sid AND code_hash=:h AND panel_id=:pid'),
+            guard_row,
+        )
         return report
 
 
@@ -274,7 +293,8 @@ async def run(args, terms):
     async with AsyncSessionLocal() as db, RemnaWaveService().get_api_client() as api:
         print(
             json.dumps(
-                await enrol(db, api, args.subscription_id, args.apply, args.scope, args.prepare, terms), sort_keys=True
+                await enrol(db, api, args.subscription_id, args.apply, args.scope, args.prepare, terms, args.guard),
+                sort_keys=True,
             )
         )
 
@@ -283,6 +303,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('subscription_id', type=int)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--guard', metavar='FINGERPRINT')
     mode.add_argument('--apply', metavar='FINGERPRINT')
     mode.add_argument('--prepare', metavar='FINGERPRINT')
     parser.add_argument('--scope', type=Path, help='write the exact Caddy paths to a new private file')
