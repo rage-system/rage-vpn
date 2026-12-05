@@ -250,6 +250,7 @@ class RemnaWaveService:
                 'username': auth_params.get('username'),
                 'password': auth_params.get('password'),
                 'caddy_token': auth_params.get('caddy_token'),
+                'stage_key': auth_params.get('stage_key'),
                 'auth_type': auth_params.get('auth_type') or 'api_key',
             }
 

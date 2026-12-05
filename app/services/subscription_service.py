@@ -75,6 +75,8 @@ class SubscriptionService:
         caddy_token = (auth_params.get('caddy_token') or '').strip() or None
         auth_type = (auth_params.get('auth_type') or 'api_key').strip()
 
+        stage_key = auth_params.get('stage_key')
+
         config_signature = (
             base_url,
             api_key,
@@ -82,6 +84,7 @@ class SubscriptionService:
             username or '',
             password or '',
             caddy_token or '',
+            stage_key or '',
             auth_type,
         )
 
@@ -103,6 +106,7 @@ class SubscriptionService:
                 username=username,
                 password=password,
                 caddy_token=caddy_token,
+                stage_key=stage_key,
                 auth_type=auth_type,
             )
 

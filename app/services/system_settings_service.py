@@ -111,6 +111,7 @@ class BotConfigurationService:
         'WEB_API_DEFAULT_TOKEN',
         'WEB_API_TOKEN_HMAC_SECRET',
         'WEBHOOK_SECRET_TOKEN',
+        'REMNAWAVE_API_STAGE_KEY',
     }
 
     READ_ONLY_KEYS: set[str] = set()

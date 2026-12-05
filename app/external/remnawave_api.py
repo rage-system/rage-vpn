@@ -5,6 +5,8 @@ import re
 import ssl
 import time
 from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -477,9 +479,11 @@ class RemnaWaveAPI:
         password: str | None = None,
         caddy_token: str | None = None,
         auth_type: str = 'api_key',
+        stage_key: str | None = None,
     ):
         self.base_url = base_url.rstrip('/')
         self.api_key = api_key
+        self.stage_key = stage_key
         self.secret_key = secret_key
         self.username = username
         self.password = password
@@ -552,7 +556,7 @@ class RemnaWaveAPI:
                 logger.debug('Используем куки: =***', key_name=key_name)
             else:
                 cookies = {self.secret_key: self.secret_key}
-                logger.debug('Используем куки: =***', secret_key=self.secret_key)
+                logger.debug('Используем куки для авторизации панели')
 
         connector_kwargs = {}
 
@@ -593,6 +597,36 @@ class RemnaWaveAPI:
         if self.session:
             await self.session.close()
 
+    def _contains_stage_key(self, text: str) -> bool:
+        return bool(self.stage_key and (self.stage_key in text or 'stage_key' in text))
+
+    @asynccontextmanager
+    async def _panel_request(
+        self, method: str, endpoint: str, *, params: dict | None = None, **kwargs: Any
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
+        if not self.session:
+            raise RemnaWaveAPIError('Session not initialized. Use async context manager.')
+
+        if self.stage_key:
+            params = {**(params or {}), 'stage_key': self.stage_key}
+            # A redirect could forward panel credentials or replay a write.
+            kwargs['allow_redirects'] = False
+
+        try:
+            async with self.session.request(
+                method, url=f'{self.base_url}{endpoint}', params=params, **kwargs
+            ) as response:
+                if self.stage_key and 300 <= response.status < 400:
+                    raise RemnaWaveAPIError('Unexpected redirect from Remnawave panel', response.status)
+                yield response
+        except (TimeoutError, aiohttp.ClientError) as error:
+            if not self.stage_key:
+                raise
+            # aiohttp transport exceptions can contain the complete request URL.
+            if isinstance(error, TimeoutError):
+                raise TimeoutError('Remnawave panel timed out') from None
+            raise aiohttp.ClientConnectionError(type(error).__name__) from None
+
     async def _make_request(
         self,
         method: str,
@@ -604,10 +638,6 @@ class RemnaWaveAPI:
     ) -> dict:
         if settings.REMNAWAVE_READ_ONLY and method.upper() not in {'GET', 'HEAD', 'OPTIONS'}:
             raise RemnaWaveAPIError('Remnawave is read-only in this environment')
-        if not self.session:
-            raise RemnaWaveAPIError('Session not initialized. Use async context manager.')
-
-        url = f'{self.base_url}{endpoint}'
         max_retries = 3 if retry_transient else 0
         base_delay = 1.0
         attempt = 0  # транзиентные сбои: 502/503/504 и обрывы связи
@@ -617,21 +647,27 @@ class RemnaWaveAPI:
             await self._wait_for_shared_throttle()
             await self._wait_for_pace()
             try:
-                kwargs = {'url': url, 'params': params}
-
                 # `is not None`, а не truthy: у части команд панели (например
                 # POST /api/connections/geocheck) requestBody помечен required,
                 # и режим «по умолчанию» — это именно пустой объект `{}`.
-                if data is not None:
-                    kwargs['json'] = data
-
-                async with self.session.request(method, **kwargs) as response:
+                kwargs = {'json': data} if data is not None else {}
+                async with self._panel_request(method, endpoint, params=params, **kwargs) as response:
                     response_text = await response.text()
 
                     try:
                         response_data = json.loads(response_text) if response_text else {}
                     except json.JSONDecodeError:
                         response_data = {'raw_response': response_text}
+
+                    if self.stage_key and response.status >= 400:
+                        # Some gateways reflect the query in a path or HTML error page.
+                        # Keep independent fields such as Remnawave's business errorCode.
+                        response_data = {
+                            key: value
+                            for key, value in (response_data.items() if isinstance(response_data, dict) else ())
+                            if not self._contains_stage_key(str(key)) and not self._contains_stage_key(str(value))
+                        }
+                        response_text = json.dumps(response_data, ensure_ascii=False)
 
                     if response.status == 429:
                         delay = _retry_after_seconds(response.headers) or min(
@@ -1464,9 +1500,7 @@ class RemnaWaveAPI:
         request_headers = dict(headers or {})
         if user_agent:
             request_headers['User-Agent'] = user_agent
-        async with self.session.get(
-            f'{self.base_url}/api/sub/{short_uuid}', headers=request_headers or None
-        ) as response:
+        async with self._panel_request('GET', f'/api/sub/{short_uuid}', headers=request_headers or None) as response:
             if response.status >= 400:
                 raise RemnaWaveAPIError(f'Failed to get subscription: {response.status}')
             return await response.text(), {key.lower(): value for key, value in response.headers.items()}

@@ -344,6 +344,7 @@ class MaintenanceService:
                 username=username,
                 password=password,
                 caddy_token=caddy_token,
+                stage_key=auth_params.get('stage_key'),
                 auth_type=auth_type,
             )
 

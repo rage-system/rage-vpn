@@ -235,6 +235,7 @@ class Settings(BaseSettings):
 
     REMNAWAVE_API_URL: str | None = None
     REMNAWAVE_API_KEY: str | None = None
+    REMNAWAVE_API_STAGE_KEY: str | None = None
     # Calendar of the panel process, independent of the bot UI timezone.
     REMNAWAVE_TRAFFIC_RESET_TIMEZONE: str = 'UTC'
     REMNAWAVE_SECRET_KEY: str | None = None
@@ -1983,6 +1984,7 @@ class Settings(BaseSettings):
         return {
             'base_url': self.REMNAWAVE_API_URL,
             'api_key': self.REMNAWAVE_API_KEY,
+            'stage_key': self.REMNAWAVE_API_STAGE_KEY,
             'secret_key': self.REMNAWAVE_SECRET_KEY,
             'username': self.REMNAWAVE_USERNAME,
             'password': self.REMNAWAVE_PASSWORD,
