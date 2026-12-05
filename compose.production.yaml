@@ -3,7 +3,9 @@ name: rage-production
 services:
   bot:
     container_name: rage-production-bot
-    build: .
+    build:
+      context: .
+      provenance: false
     pull_policy: build
     restart: unless-stopped
     stop_grace_period: 60s
@@ -25,7 +27,9 @@ services:
 
   delivery:
     container_name: rage-delivery
-    build: .
+    build:
+      context: .
+      provenance: false
     pull_policy: build
     restart: unless-stopped
     entrypoint: [uvicorn]
@@ -58,6 +62,7 @@ services:
     build:
       context: scripts/rage_migration
       dockerfile: Dockerfile.inbox
+      provenance: false
     pull_policy: build
     restart: unless-stopped
     network_mode: host
