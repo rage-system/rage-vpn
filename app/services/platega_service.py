@@ -84,6 +84,7 @@ class PlategaService:
         return_url: str | None = None,
         failed_url: str | None = None,
         payload: str | None = None,
+        retry: bool = True,
     ) -> dict[str, Any] | None:
         body: dict[str, Any] = {
             'paymentMethod': payment_method,
@@ -111,6 +112,8 @@ class PlategaService:
         # отвечает полем `url` и нужен мерчантам, у которых карточные каскады
         # работают только в v2 (#2934: v1 отдаёт 400 «No available card cascades»).
         endpoint = '/v2/transaction/process' if self.api_version == 'v2' else '/transaction/process'
+        if not retry:
+            return await self._request('POST', endpoint, json_data=body, max_attempts=1)
         return await self._request('POST', endpoint, json_data=body)
 
     async def get_transaction(self, transaction_id: str) -> dict[str, Any] | None:
@@ -233,6 +236,7 @@ class PlategaService:
         json_data: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         return_status: bool = False,
+        max_attempts: int | None = None,
     ) -> Any:
         """HTTP-запрос к Platega.
 
@@ -259,7 +263,8 @@ class PlategaService:
 
         last_error: BaseException | None = None
 
-        for attempt in range(1, self._max_retries + 1):
+        attempts = max_attempts or self._max_retries
+        for attempt in range(1, attempts + 1):
             try:
                 async with (
                     aiohttp.ClientSession(timeout=self._timeout) as session,
@@ -277,7 +282,7 @@ class PlategaService:
                         logger.error(
                             'Platega API error', response_status=response.status, endpoint=endpoint, raw_text=raw_text
                         )
-                        if response.status in self._retryable_statuses and attempt < self._max_retries:
+                        if response.status in self._retryable_statuses and attempt < attempts:
                             await asyncio.sleep(self._retry_delay * attempt)
                             continue
                         # В status-режиме отдаём и тело ошибки — вызывающий
@@ -295,7 +300,7 @@ class PlategaService:
                     method=method,
                     endpoint=endpoint,
                     attempt=attempt,
-                    max_retries=self._max_retries,
+                    max_retries=attempts,
                 )
             except aiohttp.ClientError as error:
                 last_error = error
@@ -304,7 +309,7 @@ class PlategaService:
                     method=method,
                     endpoint=endpoint,
                     attempt=attempt,
-                    max_retries=self._max_retries,
+                    max_retries=attempts,
                     error=safe_exception_summary(error),
                     exc_info=True,
                 )
@@ -312,13 +317,13 @@ class PlategaService:
                 logger.exception('Unexpected Platega error', error=safe_exception_summary(error))
                 return _result(None, None)
 
-            if attempt < self._max_retries:
+            if attempt < attempts:
                 await asyncio.sleep(self._retry_delay * attempt)
 
         if last_error is not None:
             logger.error(
                 'Platega request failed after all retries',
-                max_retries=self._max_retries,
+                max_retries=attempts,
                 method=method,
                 endpoint=endpoint,
                 last_error=safe_exception_summary(last_error),

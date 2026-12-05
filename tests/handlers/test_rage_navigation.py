@@ -250,10 +250,16 @@ async def test_quote_reprices_and_invalidates_previous_payment_button(state, mon
     monkeypatch.setattr(checkout, 'payment_options', AsyncMock(return_value={'rewards': 'Оплатить вознаграждениями'}))
     form = await checkout.renewal('acct:renew', tap('acct:renew'), user, None, state)
     assert 'Цена: 249 ₽' in form.text
+    consent = actions(form)[-2][0]
+    assert form.rows[-2][0].text == 'Выбрать способ оплаты'
+    form = await checkout.renewal(consent, tap(consent), user, None, state)
     assert form.rows[-2][0].text == 'Оплатить вознаграждениями'
     old = actions(form)[-2][0]
     form = await checkout.renewal('rage:quote:1:90:3', tap('test'), user, None, state)
-    assert form.rows[-2][0].text == 'Оплатить вознаграждениями' and 'Устройства: 3' in form.text
+    consent = actions(form)[-2][0]
+    assert form.rows[-2][0].text == 'Выбрать способ оплаты'
+    form = await checkout.renewal(consent, tap(consent), user, None, state)
+    assert form.rows[-2][0].text == 'Оплатить вознаграждениями' and 'устройств: 3' in form.text
     assert 'устарела' in (await checkout.renewal(old, tap(old), user, None, state)).text
     current = actions(form)[-2][0]
     assert 'оформлена' in (await checkout.renewal(current, tap(current), user, None, state)).text
@@ -382,9 +388,7 @@ async def test_extras_keep_roles_and_categories(monkeypatch):
         ]
     )
     monkeypatch.setattr(navigation, 'build_main_menu_keyboard', AsyncMock(return_value=stock))
-    monkeypatch.setattr(
-        navigation, 'get_user_freekassa_payments', AsyncMock(return_value=[SimpleNamespace(is_pending=True, id=8)])
-    )
+    monkeypatch.setattr(navigation, 'latest_payment_action', AsyncMock(return_value='rage:payment:8'))
     monkeypatch.setattr(navigation, 'is_gift_enabled', AsyncMock(return_value=True))
     screen = await navigation.more(user, None)
     assert actions(screen) == [

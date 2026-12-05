@@ -8,10 +8,10 @@ from decimal import Decimal
 import structlog
 
 from app.config import settings
-from app.database.crud import freekassa
+from app.database.crud import freekassa, platega
 from app.database.crud.referral import get_user_campaign_id
 from app.database.crud.user import add_user_balance, lock_user_for_pricing
-from app.database.models import FreekassaPayment, ReferralEarning, TransactionType
+from app.database.models import FreekassaPayment, PlategaPayment, ReferralEarning, TransactionType
 from app.services.freekassa_service import FREEKASSA_PAYMENT_SYSTEMS, freekassa_service
 from app.services.payment_method_config_service import get_enabled_methods_for_user
 from app.services.referral_service import referral_payment_reward
@@ -21,6 +21,8 @@ from app.utils.user_utils import get_effective_referral_commission_percent
 
 logger = structlog.get_logger(__name__)
 ORDER_TYPE = 'rage_tariff'
+FREEKASSA_METHOD_LABELS = {42: 'СБП', 44: 'СБП', 36: 'Карта'}
+PLATEGA_METHOD_LABELS = {'2': 'СБП', '11': 'Карта', '12': 'Международная карта', '13': 'Криптовалюта'}
 
 
 def is_direct_payment(payment):
@@ -112,19 +114,37 @@ async def payment_options(db, user, amount):
     options = {}
     if amount == 0:
         return {'free': 'Активировать подписку'}
-    if (
-        not user.restriction_topup
-        and settings.is_freekassa_enabled()
+    freekassa_methods = {}
+    platega_methods = {}
+    freekassa_enabled = (
+        settings.is_freekassa_enabled()
         and settings.FREEKASSA_CURRENCY == 'RUB'
         and settings.FREEKASSA_MIN_AMOUNT_KOPEKS <= amount <= settings.FREEKASSA_MAX_AMOUNT_KOPEKS
-    ):
+    )
+    platega_enabled = (
+        settings.is_platega_enabled()
+        and settings.PLATEGA_MERCHANT_ID
+        and settings.PLATEGA_SECRET
+        and settings.PLATEGA_CURRENCY == 'RUB'
+        and settings.PLATEGA_MIN_AMOUNT_KOPEKS <= amount <= settings.PLATEGA_MAX_AMOUNT_KOPEKS
+    )
+    if not user.restriction_topup and (freekassa_enabled or platega_enabled):
         split = settings.is_freekassa_sbp_enabled() or settings.is_freekassa_card_enabled()
         for method in await get_enabled_methods_for_user(db, user, is_first_topup=not user.has_made_first_topup):
-            key = method['id']
-            if key not in FREEKASSA_PAYMENT_SYSTEMS or (key == 'freekassa' and split):
+            if not method['min_amount_kopeks'] <= amount <= method['max_amount_kopeks']:
                 continue
-            if method['min_amount_kopeks'] <= amount <= method['max_amount_kopeks']:
-                options[key] = method['name']
+            key = method['id']
+            if freekassa_enabled and key in FREEKASSA_PAYMENT_SYSTEMS and (key != 'freekassa' or not split):
+                code = FREEKASSA_PAYMENT_SYSTEMS[key] or settings.FREEKASSA_PAYMENT_SYSTEM_ID
+                freekassa_methods[key] = FREEKASSA_METHOD_LABELS.get(code, method['name'])
+            if platega_enabled and key == 'platega':
+                for option in method['options'] or []:
+                    code = option['id']
+                    platega_methods[f'platega_{code}'] = PLATEGA_METHOD_LABELS.get(code, option['name'])
+    gateways = [methods for methods in (freekassa_methods, platega_methods) if methods]
+    for index, methods in enumerate(gateways, start=1):
+        suffix = str(index) if len(gateways) > 1 else ''
+        options.update({key: label + suffix for key, label in methods.items()})
     if (
         user.balance_kopeks >= amount
         and (await referral_withdrawal_service.get_referral_balance_stats(db, user.id))['available_referral'] >= amount
@@ -134,7 +154,11 @@ async def payment_options(db, user, amount):
 
 
 async def create_invoice(db, order, user, method):
-    """Persist the unique order and its terms before contacting FreeKassa."""
+    """Persist the selected method and agreed terms before contacting its provider."""
+    if method.startswith('platega_'):
+        from app.services.rage_platega import create_invoice as create_platega_invoice
+
+        return await create_platega_invoice(db, order, user, int(method.removeprefix('platega_')))
     order_id = f'rage_{user.id}_{order.token}'
     payment = await freekassa.get_freekassa_payment_by_order_id(db, order_id)
     if payment:
@@ -197,13 +221,18 @@ async def fulfill(db, order, user, *, payment=None, bot=None):
     return await _auto_purchase_tariff(db, user, order.cart, bot=bot, rage_order=order, provider_payment=payment)
 
 
-async def finish_provider_payment(db, payment: FreekassaPayment, bot):
+async def finish_provider_payment(db, payment: FreekassaPayment | PlategaPayment, bot):
     """Acknowledge the money independently of subscription issuance; retries lock the same receipt."""
     payment_id = payment.id
-    if payment.status == 'success' and payment.transaction_id is None:
+    lock_payment = (
+        platega.get_platega_payment_by_id_for_update
+        if isinstance(payment, PlategaPayment)
+        else freekassa.get_freekassa_payment_by_id_for_update
+    )
+    if payment.status in {'success', 'CONFIRMED'} and payment.transaction_id is None:
         payment.status = 'paid_waiting'
         await db.commit()
-    payment = await freekassa.get_freekassa_payment_by_id_for_update(db, payment_id)
+    payment = await lock_payment(db, payment_id)
     if payment.transaction_id or payment.status == 'review':
         return True
     order = RageTariffOrder(**payment.metadata_json['order'])
@@ -214,7 +243,7 @@ async def finish_provider_payment(db, payment: FreekassaPayment, bot):
         return True
     # Provisioning can roll back its own work. Preserve the independently recorded receipt.
     await db.rollback()
-    payment = await freekassa.get_freekassa_payment_by_id_for_update(db, payment_id)
+    payment = await lock_payment(db, payment_id)
     if not payment.transaction_id:
         payment.status = 'review'
         logger.warning('Paid Rage order requires review', payment_id=payment.id)

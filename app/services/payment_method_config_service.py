@@ -724,7 +724,7 @@ async def get_enabled_methods_for_user(
         # Build options (filter by sub_options config)
         options = None
         available_sub_options = method_def.get('available_sub_options')
-        if method_id in {'antilopay', 'anore', 'payhot', 'cispay'} and available_sub_options:
+        if method_id in {'antilopay', 'anore', 'payhot', 'cispay', 'platega'} and available_sub_options:
             # Preserve the distinction between default options and all disabled.
             # Cabinet checkout must never fall back to the provider's unrestricted form.
             configured_options = config.sub_options or {}

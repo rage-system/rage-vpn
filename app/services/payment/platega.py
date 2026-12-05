@@ -767,6 +767,13 @@ class PlategaPaymentMixin:
             return False
         payment = locked
 
+        from app.services.rage_tariff_order import is_direct_payment
+
+        if is_direct_payment(payment):
+            from app.services.rage_platega import apply_status
+
+            return await apply_status(db, payment, payload, getattr(self, 'bot', None))
+
         status_raw = str(payload.get('status') or '').upper()
         if not status_raw:
             logger.warning('Platega webhook без статуса для платежа', payment_id=payment.id)
@@ -841,6 +848,20 @@ class PlategaPaymentMixin:
                     platega_transaction_id=payment.platega_transaction_id,
                     error=error,
                 )
+
+        from app.services.rage_tariff_order import is_direct_payment
+
+        if is_direct_payment(payment):
+            from app.database.crud.platega import get_platega_payment_by_id_for_update
+            from app.services.rage_platega import apply_status
+            from app.services.rage_tariff_order import finish_provider_payment
+
+            payment = await get_platega_payment_by_id_for_update(db, local_payment_id)
+            if remote_payload:
+                await apply_status(db, payment, remote_payload, getattr(self, 'bot', None), from_api=True)
+            if payment.status == 'paid_waiting':
+                await finish_provider_payment(db, payment, getattr(self, 'bot', None))
+            return {'payment': payment, 'status': payment.status, 'is_paid': payment.is_paid, 'remote': remote_payload}
 
         if remote_payload:
             remote_status = str(remote_payload.get('status') or '').upper()

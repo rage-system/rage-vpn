@@ -24,6 +24,7 @@ from app.database.models import (
     GuestPurchase,
     GuestPurchaseStatus,
     PaymentMethod,
+    PlategaPayment,
     Subscription,
     SubscriptionStatus,
     TransactionType,
@@ -839,7 +840,7 @@ async def _auto_purchase_tariff(
     bot: Bot | None = None,
     checkout_identity: dict | None = None,
     rage_order: RageTariffOrder | None = None,
-    provider_payment: FreekassaPayment | None = None,
+    provider_payment: FreekassaPayment | PlategaPayment | None = None,
 ) -> bool:
     """Автоматическая покупка периодного тарифа из сохранённой корзины."""
     # Lazy imports to avoid circular dependency
@@ -983,10 +984,15 @@ async def _auto_purchase_tariff(
         user.id, checkout_identity if checkout_identity is not None else cart_data
     )
     method = PaymentMethod.FREEKASSA if provider_payment else PaymentMethod.BALANCE
+    if isinstance(provider_payment, PlategaPayment):
+        method = PaymentMethod.PLATEGA
     if rage_order:
         if not rage_order.matches(user, tariff, existing_subscription):
             return False
-        checkout_external_id = provider_payment.order_id if provider_payment else REWARD_PREFIX + rage_order.token
+        if isinstance(provider_payment, PlategaPayment):
+            checkout_external_id = provider_payment.platega_transaction_id
+        else:
+            checkout_external_id = provider_payment.order_id if provider_payment else REWARD_PREFIX + rage_order.token
     previous = await db.scalar(
         select(Transaction.id).where(
             Transaction.external_id == checkout_external_id,
@@ -1288,7 +1294,7 @@ async def _auto_purchase_tariff(
         from app.services.rage_tariff_order import credit_inviter
 
         provider_payment.transaction_id = transaction.id
-        provider_payment.status = 'success'
+        provider_payment.status = 'CONFIRMED' if method == PaymentMethod.PLATEGA else 'success'
         user.has_made_first_topup = True
         await credit_inviter(db, user, transaction, final_price)
     transaction.is_completed = True

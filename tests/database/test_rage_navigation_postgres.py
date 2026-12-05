@@ -63,6 +63,12 @@ def gateway(monkeypatch):
     return url
 
 
+async def methods(c, state, form):
+    action = form.rows[-2][0].callback_data
+    assert action.startswith('rage:methods:')
+    return await rage.renewal(action, tap(action), c.user, c.db, state)
+
+
 def button_action(screen, key):
     return next(
         b.callback_data for row in screen.rows for b in row if (b.callback_data or '').startswith(f'rage:order:{key}:')
@@ -108,6 +114,7 @@ async def test_direct_tariff_order(postgres_database, monkeypatch, gateway, flow
         price = 24000 if flow == 'discount' else 30000
         assert 'Баланс:' not in screen.text and f'Цена: {price // 100} ₽' in screen.text.replace('<s>300 ₽</s> ', '')
         key = 'freekassa_card' if flow == 'new' else 'freekassa_sbp'
+        screen = await methods(c, state, screen)
         action = button_action(screen, key)
         assert not any('вознаграждениями' in b.text for row in screen.rows for b in row)
         invoice = await rage.renewal(action, tap(action), c.user, c.db, state)
@@ -169,7 +176,7 @@ async def test_spend_only_unreserved_rewards(postgres_database, monkeypatch, gat
         await c.db.commit()
         state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
         screen = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
-        action = button_action(screen, 'rewards')
+        action = button_action(await methods(c, state, screen), 'rewards')
         if reserved:
             c.db.add(WithdrawalRequest(user_id=1, amount_kopeks=100, status='pending'))
             await c.db.commit()
@@ -206,7 +213,7 @@ async def test_manual_check_requires_exact_authenticated_order(postgres_database
         state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
         for _ in range(2):
             form = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
-            action = button_action(form, 'freekassa_card')
+            action = button_action(await methods(c, state, form), 'freekassa_card')
             await rage.renewal(action, tap(action), c.user, c.db, state)
         gateway.assert_awaited_once()
         [payment] = (await c.db.scalars(select(FreekassaPayment))).all()
@@ -240,14 +247,168 @@ async def test_payment_policy_and_zero_price(postgres_database, monkeypatch, gat
         await c.db.commit()
         state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
         form = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
-        assert 'нет доступных способов' in form.text
+        assert 'нет доступных способов' in (await methods(c, state, form)).text
         c.user.promo_offer_discount_percent = 100
         c.user.promo_offer_discount_expires_at = c.now + timedelta(days=2)
         await c.db.commit()
         form = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
-        action = button_action(form, 'free')
+        action = button_action(await methods(c, state, form), 'free')
         result = await rage.renewal(action, tap(action), c.user, c.db, state)
         assert 'Подписка оформлена' in result.text
         assert c.user.promo_offer_discount_percent == 0 and c.user.balance_kopeks == 400000
         assert c.sub.end_date == c.end + timedelta(days=30)
         gateway.assert_not_awaited()
+
+
+def enable_platega(monkeypatch):
+    for key, value in {
+        'PLATEGA_ENABLED': True,
+        'PLATEGA_MERCHANT_ID': 'synthetic-merchant',
+        'PLATEGA_SECRET': 'synthetic',
+        'PLATEGA_ACTIVE_METHODS': '2,11',
+    }.items():
+        monkeypatch.setattr(settings, key, value)
+
+
+@pytest.mark.parametrize('providers', ['freekassa', 'platega', 'both', 'filtered', 'over_limit'])
+async def test_methods_follow_available_gateways(postgres_database, monkeypatch, gateway, providers):
+    from app.database.models import PaymentMethodConfig, PlategaPayment
+
+    async with checkout(postgres_database, monkeypatch) as c:
+        enable_platega(monkeypatch)
+        monkeypatch.setattr(settings, 'PLATEGA_ENABLED', providers != 'freekassa')
+        monkeypatch.setattr(settings, 'FREEKASSA_ENABLED', providers != 'platega')
+        await ensure_payment_method_configs(c.db)
+        if providers in {'filtered', 'over_limit'}:
+            platega_config = await c.db.scalar(
+                select(PaymentMethodConfig).where(PaymentMethodConfig.method_id == 'platega')
+            )
+            if providers == 'filtered':
+                platega_config.sub_options = {'2': False, '11': False}
+            else:
+                platega_config.max_amount_kopeks = 29999
+            await c.db.commit()
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+        form = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
+        assert not any((b.callback_data or '').startswith('rage:order:') for row in form.rows for b in row)
+        choices = await methods(c, state, form)
+        labels = [r[0].text for r in choices.rows[:-1]]
+        assert labels == (['СБП1', 'Карта1', 'СБП2', 'Карта2'] if providers == 'both' else ['СБП', 'Карта'])
+        method = 'platega_2' if providers in {'both', 'platega'} else 'freekassa_sbp'
+        action = button_action(choices, method)
+        if providers == 'both':
+            monkeypatch.setattr(settings, 'PLATEGA_ENABLED', False)
+            assert 'недоступен' in (await rage.renewal(action, tap(action), c.user, c.db, state)).text
+        back = choices.rows[-1][0].callback_data
+        assert back == 'rage:quote:1:30:3'
+        await rage.renewal(back, tap(back), c.user, c.db, state)
+        assert 'устарела' in (await rage.renewal(action, tap(action), c.user, c.db, state)).text
+        assert not list(await c.db.scalars(select(PlategaPayment)))
+        assert not list(await c.db.scalars(select(FreekassaPayment)))
+        gateway.assert_not_awaited()
+
+
+@pytest.mark.parametrize('channel', ['webhook', 'api', 'timeout', 'disputed'])
+async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway, channel):
+    from app.database.models import PlategaPayment
+    from app.handlers.rage.payment import latest_payment_action, payment_status
+    from app.services.payment.platega import PlategaPaymentMixin
+    from app.services.platega_service import PlategaService
+
+    code = 11 if channel == 'api' else 2
+    external = '9c999999-0000-4000-8000-000000000001'
+    create = AsyncMock(
+        return_value={'transactionId': external, 'redirect': 'https://test.invalid/platega', 'expiresIn': '00:20:00'}
+    )
+    if channel == 'timeout':
+        create.side_effect = TimeoutError()
+    monkeypatch.setattr(PlategaService, 'create_payment', create)
+    async with checkout(postgres_database, monkeypatch) as c:
+        enable_platega(monkeypatch)
+        await ensure_payment_method_configs(c.db)
+        inviter = User(id=2, telegram_id=102, balance_kopeks=0, referral_commission_percent=50)
+        c.db.add(inviter)
+        await c.db.flush()
+        c.user.referred_by_id = inviter.id
+        c.user.balance_kopeks = 123
+        await c.db.commit()
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+        for _ in range(2):
+            form = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
+            action = button_action(await methods(c, state, form), f'platega_{code}')
+            invoice = await rage.renewal(action, tap(action), c.user, c.db, state)
+        assert 'Platega' in invoice.text
+        if channel == 'timeout':
+            assert 'недоступна' in invoice.text
+        else:
+            assert invoice.rows[0][0].url == 'https://test.invalid/platega'
+        gateway.assert_not_awaited()
+        create.assert_awaited_once()
+        assert create.await_args.kwargs['payment_method'] == code and create.await_args.kwargs['amount'] == 300
+        assert create.await_args.kwargs['retry'] is False
+        [payment] = (await c.db.scalars(select(PlategaPayment))).all()
+        payment_id = payment.id
+        status_key = await latest_payment_action(c.db, c.user.id)
+        assert status_key == f'rage:payment:pg:{payment_id}'
+        assert 'устарела' in (await payment_status(status_key, inviter, c.db)).text
+        callback = dict(
+            id=external, amount=300, currency='RUB', paymentMethod=code, status='CONFIRMED', payload=payment.payload
+        )
+        processor = PlategaPaymentMixin()
+        processor.platega_service = PlategaService()
+
+        async def webhook(db, data):
+            try:
+                return await processor.process_platega_webhook(db, data)
+            finally:
+                await db.rollback()
+
+        await c.db.commit()
+        for bad in (
+            {'currency': 'USD'},
+            {'amount': 299.99},
+            {'paymentMethod': 6},
+            {'merchantId': 'other'},
+            {'payload': 'platega:other'},
+        ):
+            assert not await webhook(c.db, callback | bad)
+        assert c.end == await c.db.scalar(select(Subscription.end_date).where(Subscription.id == 10))
+        if channel == 'disputed':
+            assert await webhook(c.db, callback | {'status': 'DISPUTED'})
+            assert await webhook(c.db, callback)
+            await c.db.refresh(payment)
+            assert payment.status == 'review' and payment.is_paid and not payment.transaction_id
+            assert not list(await c.db.scalars(select(Transaction)))
+            assert c.end == await c.db.scalar(select(Subscription.end_date).where(Subscription.id == 10))
+            return
+        if channel == 'api':
+            get_status = AsyncMock(
+                return_value=dict(
+                    id=external,
+                    status='CONFIRMED',
+                    paymentDetails={'amount': 300, 'currency': 'RUB'},
+                    payload=callback['payload'],
+                )
+            )
+            monkeypatch.setattr(processor.platega_service, 'get_transaction', get_status)
+            assert (await processor.get_platega_payment_status(c.db, payment_id))['is_paid']
+        async with AsyncSession(c.db.bind, expire_on_commit=False) as other:
+            assert all(await asyncio.gather(webhook(c.db, callback), webhook(other, callback)))
+        assert await webhook(c.db, callback | {'status': 'PENDING'})
+        await c.db.refresh(c.user)
+        await c.db.refresh(c.sub)
+        await c.db.refresh(inviter)
+        await c.db.refresh(payment)
+        assert c.user.balance_kopeks == 123 and c.sub.end_date == c.end + timedelta(days=30)
+        txn = await c.db.get(Transaction, payment.transaction_id)
+        assert (txn.type, txn.payment_method, txn.amount_kopeks, txn.external_id) == (
+            'subscription_payment',
+            'platega',
+            -30000,
+            external,
+        )
+        [reward] = (await c.db.scalars(select(ReferralEarning))).all()
+        assert reward.referral_transaction_id == txn.id and inviter.balance_kopeks == referral_payment_reward(30000, 50)
+        await c.db.refresh(c.user, ['subscriptions'])
+        assert 'подтверждена' in (await payment_status(status_key, c.user, c.db)).text
+        assert not await c.db.scalar(select(Transaction.id).where(Transaction.type == 'deposit'))

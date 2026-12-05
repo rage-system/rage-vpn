@@ -158,6 +158,7 @@ class ReferralWithdrawalService:
                 Transaction.is_completed == True,
                 Transaction.created_at >= first_earning_date,
                 Transaction.payment_method.is_distinct_from(PaymentMethod.FREEKASSA.value),
+                Transaction.payment_method.is_distinct_from(PaymentMethod.PLATEGA.value),
             )
         )
         return abs(result.scalar() or 0)

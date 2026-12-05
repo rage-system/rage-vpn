@@ -7,7 +7,6 @@ from aiogram import Dispatcher, F, types
 from aiogram.filters import Command
 
 from app.config import settings
-from app.database.crud.freekassa import get_user_freekassa_payments
 from app.database.crud.referral import get_referral_purchase_counts
 from app.database.crud.tariff import get_tariff_by_id
 from app.database.crud.user import get_user_by_telegram_id
@@ -27,7 +26,7 @@ from . import screens
 from .brand import edit_screen, render
 from .checkout import renewal
 from .devices import device_screen
-from .payment import payment_status
+from .payment import latest_payment_action, payment_status
 from .preferences import preferences
 from .screens import Screen, back, button, money, stale, support
 
@@ -153,9 +152,9 @@ async def more(user, db):
     ]
     if await is_gift_enabled(db) and not any(b.callback_data == 'subscription_gift' for row in rows for b in row):
         rows.append([button('Подарить подписку', 'subscription_gift')])
-    latest = await get_user_freekassa_payments(db, user.id, limit=1)
-    if latest and (latest[0].is_pending or latest[0].status in {'review', 'paid_waiting'}):
-        rows.insert(0, [button('Проверить последний счёт', f'rage:payment:{latest[0].id}')])
+    latest = await latest_payment_action(db, user.id)
+    if latest:
+        rows.insert(0, [button('Проверить последний счёт', latest)])
     return Screen(
         '⚡ <b>Ещё</b>\n\nВыберите раздел.',
         [*filter(None, rows), [button('Уведомления', 'rage:notifications')], back()],
@@ -268,7 +267,7 @@ async def navigate(callback, db_user, db, state):
     elif action in {'rn:noop', 'rn:d:+', 'rn:d:-'} or action.startswith('rn:p:'):
         # The previous form belongs to another checkout. Show the current catalogue and price.
         screen = await renewal('acct:renew', callback, db_user, db, state)
-    elif action == 'acct:renew' or action.startswith(('rage:plan:', 'rage:quote:', 'rage:order:')):
+    elif action == 'acct:renew' or action.startswith(('rage:plan:', 'rage:quote:', 'rage:methods:', 'rage:order:')):
         screen = await renewal(action, callback, db_user, db, state)
         if screen is None:
             return
