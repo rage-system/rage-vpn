@@ -3,9 +3,7 @@ name: rage-production
 services:
   bot:
     container_name: rage-production-bot
-    build:
-      context: .
-      provenance: false
+    build: .
     pull_policy: build
     restart: unless-stopped
     stop_grace_period: 60s
@@ -27,9 +25,7 @@ services:
 
   delivery:
     container_name: rage-delivery
-    build:
-      context: .
-      provenance: false
+    build: .
     pull_policy: build
     restart: unless-stopped
     entrypoint: [uvicorn]
@@ -59,11 +55,12 @@ services:
       start_period: 15s
 
   payment-inbox:
+    # Bump the tag when publishing an inbox change, independently of bot releases.
+    image: rage-platega-inbox:1
     build:
       context: scripts/rage_migration
       dockerfile: Dockerfile.inbox
-      provenance: false
-    pull_policy: build
+    pull_policy: never
     restart: unless-stopped
     network_mode: host
     environment:
