@@ -24,6 +24,7 @@ from app.services.referral_reward_service import format_reward_total
 from app.services.referral_withdrawal_service import referral_withdrawal_service
 from app.states import ReferralWithdrawalStates
 from app.utils.fsm_selection import mutate_fsm_if_current
+from app.utils.message_patch import retire_menu_message
 from app.utils.photo_message import edit_or_answer_photo
 from app.utils.user_utils import (
     get_detailed_referral_list,
@@ -389,21 +390,30 @@ async def show_referral_qr(
     caption = texts.t(
         'REFERRAL_QR_BOT_LINK',
         '🤖 Ссылка на бота:\n{link}',
-    ).format(link=bot_referral_link)
+    ).format(link=html_escape(bot_referral_link))
 
     cabinet_referral_link = settings.get_cabinet_referral_link(db_user.referral_code)
     if cabinet_referral_link:
         caption += '\n\n' + texts.t(
             'REFERRAL_QR_CABINET_LINK',
             '🌐 Ссылка на кабинет:\n{link}',
-        ).format(link=cabinet_referral_link)
+        ).format(link=html_escape(cabinet_referral_link))
 
     try:
         await callback.message.edit_media(
             types.InputMediaPhoto(media=photo, caption=caption),
             reply_markup=keyboard,
         )
-    except TelegramBadRequest:
+    except TelegramBadRequest as error:
+        if 'message is not modified' in error.message.lower():
+            return
+        if settings.RAGE_CHAT_NAVIGATION:
+            try:
+                await callback.message.answer_photo(photo, caption=caption, reply_markup=keyboard)
+            except (OSError, TelegramBadRequest):
+                await callback.message.answer(caption, reply_markup=keyboard, parse_mode='HTML')
+            await retire_menu_message(callback.message)
+            return
         await callback.message.delete()
         await callback.message.answer_photo(
             photo,

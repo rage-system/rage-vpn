@@ -7058,5 +7058,9 @@
   "SUBSCRIPTION_MIRROR_MAIN": "主链接",
   "SUBSCRIPTION_MIRROR_SELECTOR": "链接：{label} ▾",
   "SUBSCRIPTION_MIRROR_CHOOSE": "选择连接链接：",
-  "SUBSCRIPTION_MIRROR_SELECTED": "此次连接的链接：{label}"
+  "SUBSCRIPTION_MIRROR_SELECTED": "此次连接的链接：{label}",
+  "RAGE_WELCOME": "— 只需几步即可连接\n— 支持手机和电脑",
+  "RAGE_ACCESS_UNTIL": "有效期至：{end}",
+  "RAGE_TRIAL_INVITE": "🎁 免费试用 {days}，无需银行卡。",
+  "RAGE_TRIAL_BUTTON": "🎁 免费试用 {days}"
 }

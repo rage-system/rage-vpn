@@ -302,12 +302,21 @@ def _merge_dicts(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, A
     return result
 
 
-@cache
 def load_locale(language: str) -> dict[str, Any]:
-    language = language or DEFAULT_LANGUAGE
+    return _load_locale(language or DEFAULT_LANGUAGE, settings.RAGE_CHAT_NAVIGATION)
+
+
+@cache
+def _load_locale(language: str, rage: bool) -> dict[str, Any]:
     defaults = _load_default_locale(language)
     overrides = _load_user_locale(language)
     merged = _merge_dicts(defaults, overrides)
+
+    if rage and language == 'ru':
+        # The writable locale directory can contain a verbatim copy seeded at startup.
+        # Preserve actual operator edits when applying the bundled Rage defaults.
+        brand = _load_locale_file(_BASE_DIR / 'rage' / 'ru.json')
+        merged.update({key: value for key, value in brand.items() if merged.get(key) == defaults.get(key)})
 
     if not merged and language != DEFAULT_LANGUAGE:
         _logger.warning(
@@ -318,4 +327,4 @@ def load_locale(language: str) -> dict[str, Any]:
 
 
 def clear_locale_cache() -> None:
-    load_locale.cache_clear()
+    _load_locale.cache_clear()

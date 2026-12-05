@@ -2053,7 +2053,7 @@ class MonitoringService:
             # Add tariff name for multi-subscription clarity
             tariff_label = ''
             if settings.is_multi_tariff_enabled() and hasattr(subscription, 'tariff') and subscription.tariff:
-                tariff_label = f' «{subscription.tariff.name}»'
+                tariff_label = f' «{html.escape(subscription.tariff.name)}»'
             message = texts.t(
                 'SUBSCRIPTION_EXPIRING_PAID',
                 '\n⚠️ <b>Подписка{tariff_label} истекает через {days_text}!</b>\n\n'
@@ -2273,7 +2273,7 @@ class MonitoringService:
             tariff = getattr(subscription, 'tariff', None)
             tariff_label = ''
             if settings.is_multi_tariff_enabled() and tariff:
-                tariff_label = f' «{tariff.name}»'
+                tariff_label = f' «{html.escape(tariff.name)}»'
 
             renewal_period = (tariff.get_shortest_period() if tariff else None) or 30
             try:
@@ -2380,7 +2380,7 @@ class MonitoringService:
 
             tariff_label = ''
             if settings.is_multi_tariff_enabled() and hasattr(subscription, 'tariff') and subscription.tariff:
-                tariff_label = f' «{subscription.tariff.name}»'
+                tariff_label = f' «{html.escape(subscription.tariff.name)}»'
 
             if wave == 'second':
                 template = texts.get(

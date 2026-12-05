@@ -20,10 +20,10 @@ from app.services.referral_service import referral_payment_reward
 from app.services.referral_withdrawal_service import referral_withdrawal_service
 from app.services.user_cart_service import user_cart_service
 from app.states import PromoCodeStates
-from app.utils.photo_message import edit_or_answer_photo
 from app.utils.user_utils import get_effective_referral_commission_percent
 
 from . import screens
+from .brand import edit_screen, render
 from .checkout import renewal
 from .devices import device_screen
 from .payment import payment_status
@@ -79,7 +79,7 @@ async def referrals(user, db, bot):
         terms = f'Базовая ставка: {percent}% после комиссии платёжного сервиса.'
         terms += f' Пример по этой ставке: с оплаты 1 200 ₽ — {money(referral_payment_reward(120000, percent))}.'
     text = (
-        f'<b>Реферальная программа</b>\n{terms}\n'
+        f'👥 <b>Реферальная программа</b>\n\n{terms}\n'
         f'Ссылка для приглашения:\n<code>{escape(link)}</code>\n\nПриглашено: {invited}\n'
         f'Оплатили подписку: {paid}\n'
         f'Доступно вознаграждений: {money(stats["available_referral"])}'
@@ -88,7 +88,7 @@ async def referrals(user, db, bot):
         text += '\nВывод доступен от ' + money(settings.REFERRAL_WITHDRAWAL_MIN_AMOUNT_KOPEKS)
     if stats['pending']:
         text += '\nОжидает вывода: ' + money(stats['pending'])
-    return Screen(text, rows)
+    return Screen(text, rows, 'rage-referral.png')
 
 
 async def invite(query: types.InlineQuery):
@@ -106,11 +106,13 @@ async def invite(query: types.InlineQuery):
                     types.InlineQueryResultArticle(
                         id='invite',
                         title='Приглашение в Rage VPN',
+                        description='Друг перейдёт по вашей реферальной ссылке',
                         input_message_content=types.InputTextMessageContent(
-                            message_text='Подключайся к Rage VPN!\n' + link
+                            message_text='Привет! Подключись к Rage VPN по моей ссылке:\n\n' + escape(link),
+                            parse_mode='HTML',
                         ),
                         reply_markup=types.InlineKeyboardMarkup(
-                            inline_keyboard=[[types.InlineKeyboardButton(text='Подключить VPN', url=link)]]
+                            inline_keyboard=[[types.InlineKeyboardButton(text='🤝 Подключить VPN', url=link)]]
                         ),
                     )
                 )
@@ -134,7 +136,10 @@ async def more(user, db):
     latest = await get_user_freekassa_payments(db, user.id, limit=1)
     if latest and latest[0].is_pending:
         rows.insert(0, [button('Проверить последний счёт', f'rage:payment:{latest[0].id}')])
-    return Screen('<b>Ещё</b>', [*filter(None, rows), [button('Уведомления', 'rage:notifications')], back()])
+    return Screen(
+        '⚡ <b>Ещё</b>\n\nВыберите раздел.',
+        [*filter(None, rows), [button('Уведомления', 'rage:notifications')], back()],
+    )
 
 
 async def navigate(callback, db_user, db, state):
@@ -173,14 +178,14 @@ async def navigate(callback, db_user, db, state):
         if action != 'acct:about':
             screen.rows.insert(-1, [button('👤 Личный кабинет', 'dashboard')])
     elif action == 'support':
-        screen = Screen('Напишите нам в поддержку.', [[support()], back('ob:home')])
+        screen = Screen('💬 Напишите нам в поддержку.', [[support()], back('ob:home')])
     elif action == 'regions':
         from app.handlers.subscription.devices import get_servers_display_names
 
         names = (
             await get_servers_display_names(sub.connected_squads, db_user.language) if sub else 'Подписка не выбрана.'
         )
-        screen = Screen('Серверы подписки\n' + names, [back()])
+        screen = Screen('🌍 <b>Серверы подписки</b>\n' + names, [back()])
     elif action == 'rage:more':
         screen = await more(db_user, db)
     elif action == 'rage:ref_details':
@@ -249,7 +254,7 @@ async def navigate(callback, db_user, db, state):
         screen = Screen(get_texts(db_user.language).PROMOCODE_ENTER, [back(origin)])
     elif action.startswith(('xcheck', 'rn:check', 'rn:cash', 'rn:wallet', 'rn:pay', 'xpay:')):
         screen = Screen(
-            'Это платёж из прежней версии. Если деньги списаны, обратитесь в поддержку для сверки.',
+            '⚠️ Это платёж из прежней версии. Если деньги списаны, обратитесь в поддержку для сверки.',
             [
                 [button('История операций', 'balance_history')],
                 [support()],
@@ -258,7 +263,7 @@ async def navigate(callback, db_user, db, state):
         )
     else:
         screen = stale()
-    await edit_or_answer_photo(callback, screen.text, screen.markup, force_text=True)
+    await edit_screen(callback, screen.text, screen.markup, asset=screen.asset)
     await callback.answer()
 
 
@@ -269,7 +274,7 @@ async def command(message, db_user, state):
     await state.clear()
     name = message.text.split()[0].split('@')[0]
     screen = screens.about('ob:home') if name == '/help' else screens.home(db_user)
-    await message.answer(screen.text, reply_markup=screen.markup, parse_mode='HTML')
+    await render(message.bot, message.chat.id, screen.text, screen.markup, asset=screen.asset)
 
 
 async def guard_native_purchase(handler, event, data):

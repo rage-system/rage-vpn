@@ -32,4 +32,4 @@ async def payment_status(action, user, db):
     else:
         status = 'Платёж не подтверждён. Если деньги списаны, обратитесь в поддержку.'
     rows.extend([[support()], back()])
-    return Screen(f'<b>Оплата · FreeKassa</b>\n\nСумма: {money(payment.amount_kopeks)}\n{status}', rows)
+    return Screen(f'💳 <b>Оплата · FreeKassa</b>\n\nСумма: {money(payment.amount_kopeks)}\n{status}', rows)

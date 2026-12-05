@@ -17,6 +17,7 @@ from .message_patch import (
     is_privacy_restricted_error,
     is_qr_message,
     prepare_privacy_safe_kwargs,
+    retire_menu_message,
 )
 
 
@@ -147,6 +148,10 @@ async def edit_or_answer_photo(
 
     # Если режим логотипа выключен или требуется текстовое сообщение — работаем текстом
     if force_text or not settings.ENABLE_LOGO_MODE:
+        if settings.RAGE_CHAT_NAVIGATION and callback.message.chat.type == 'private' and not callback.message.text:
+            await _answer_text(callback, caption, keyboard, resolved_parse_mode)
+            await retire_menu_message(callback.message)
+            return
         try:
             if callback.message.photo:
                 await callback.message.delete()
@@ -160,6 +165,12 @@ async def edit_or_answer_photo(
         except TelegramForbiddenError:
             logger.debug('Пользователь заблокировал бота, пропускаем')
         except TelegramBadRequest as error:
+            if 'message is not modified' in error.message.lower():
+                return
+            if settings.RAGE_CHAT_NAVIGATION and callback.message.chat.type == 'private':
+                await _answer_text(callback, caption, keyboard, resolved_parse_mode, error)
+                await retire_menu_message(callback.message)
+                return
             try:
                 await callback.message.delete()
             except Exception:

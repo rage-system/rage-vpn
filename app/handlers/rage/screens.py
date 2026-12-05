@@ -10,21 +10,25 @@ from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMa
 
 from app.config import settings
 from app.localization.texts import get_texts
+from app.utils.formatters import format_days_declension
 from app.utils.subscription_utils import get_display_subscription_link
+
+from .brand import GUIDES, START_VIDEO
 
 
 @dataclass
 class Screen:
     text: str
     rows: list[list[InlineKeyboardButton]]
+    asset: str | None = None
 
     @property
     def markup(self):
         return InlineKeyboardMarkup(inline_keyboard=self.rows)
 
 
-def button(text, action):
-    return InlineKeyboardButton(text=text, callback_data=action)
+def button(text, action, *, style=None):
+    return InlineKeyboardButton(text=text, callback_data=action, style=style)
 
 
 def back(action='dashboard'):
@@ -89,21 +93,23 @@ def home(user):
     sub = user.subscription
     cabinet = [button('👤 Личный кабинет', 'dashboard')]
     rows = [cabinet, [support()]]
+    asset = None
     if sub and sub.actual_status in {'active', 'trial'}:
-        detail = texts.t('RAGE_ACCESS_UNTIL', 'Доступ действует до: {end}').format(
-            end='Бессрочно' if lifetime(sub) else expiry(sub.end_date)
-        )
+        detail = texts.RAGE_ACCESS_UNTIL.format(end='Бессрочно' if lifetime(sub) else expiry(sub.end_date))
     elif not sub and not user.is_trial_already_used():
-        detail = texts.t('RAGE_WELCOME', 'Подключите VPN за несколько шагов на телефоне или компьютере.')
+        asset = START_VIDEO
+        detail = texts.RAGE_WELCOME
         rows = []
         if renewable(user):
             trial = settings.TRIAL_DURATION_DAYS > 0 and not settings.is_trial_disabled_for_user(user.auth_type)
             if trial:
                 paid = settings.is_trial_paid_activation_enabled()
                 label = f'🎁 Пробный доступ на {settings.TRIAL_DURATION_DAYS} дн.'
-                rows.append(
-                    [button(label if paid else label + ' бесплатно', 'menu_trial' if paid else 'trial_activate')]
-                )
+                if not paid:
+                    days = format_days_declension(settings.TRIAL_DURATION_DAYS, user.language)
+                    detail += '\n\n' + texts.RAGE_TRIAL_INVITE.format(days=days)
+                    label = texts.RAGE_TRIAL_BUTTON.format(days=days)
+                rows.append([button(label, 'menu_trial' if paid else 'trial_activate')])
             else:
                 rows.append([button('Купить подписку', 'acct:renew')])
         rows.extend([[button('🎟 Промокод', 'pay')], [button('ℹ️ О сервисе', 'ob:about'), support()]])
@@ -111,11 +117,11 @@ def home(user):
         detail = sub.status_display if sub else 'Действующей подписки нет.'
         if renewable(user):
             rows.insert(0, [button('🔄 Продлить подписку', 'acct:renew')])
-    return Screen('<b>⚡ RAGE VPN</b>\n\n' + detail, rows)
+    return Screen('<b>⚡ RAGE VPN</b>\n\n' + detail, rows, asset)
 
 
 def about(origin):
-    text = '<b>О сервисе Rage VPN</b>\n\nПерсональная подписка для iOS, Android, Windows и macOS.'
+    text = '<b>⚡ RAGE VPN</b>\n\nПерсональная подписка для iOS, Android, Windows и macOS.'
     if settings.TRIAL_DURATION_DAYS > 0 and not settings.is_trial_disabled_for_user('telegram'):
         text += f'\nПробный доступ предоставляется один раз на {settings.TRIAL_DURATION_DAYS} дн.'
         if settings.TRIAL_DEVICE_LIMIT:
@@ -123,8 +129,12 @@ def about(origin):
     return Screen(
         text,
         [
-            [InlineKeyboardButton(text='Пользовательское соглашение', url='https://origin.vpnrage.ru/legal/terms')],
-            [InlineKeyboardButton(text='Политика конфиденциальности', url='https://origin.vpnrage.ru/legal/privacy')],
+            [InlineKeyboardButton(text='📄 Пользовательское соглашение', url='https://origin.vpnrage.ru/legal/terms')],
+            [
+                InlineKeyboardButton(
+                    text='🔐 Политика конфиденциальности', url='https://origin.vpnrage.ru/legal/privacy'
+                )
+            ],
             [support()],
             back(origin),
         ],
@@ -136,17 +146,20 @@ def cabinet(user, invited, rewards, device_count):
     url = active_link(sub)
     name = '@' + user.username if user.username else user.full_name
     text = (
-        f'<b>👨‍💻 Профиль</b>\n<blockquote>Имя: {escape(name or "—")}\n'
-        f'ID: <code>{user.telegram_id}</code>\nРефералов: {invited}\nВознаграждения: {money(rewards)}</blockquote>'
-        '\n\n<b>🌐 Ваша подписка</b>\n' + (f'<code>{escape(url)}</code>' if url else 'Нет доступной ссылки')
+        f'👨‍💻 <b>Профиль:</b>\n<blockquote>👤 <b>Имя:</b> {escape(name or "—")}\n'
+        f'🆔 <code>{user.telegram_id}</code>\n👥 <b>Рефералов: {invited}</b>\n💳 <b>Вознаграждения:</b> {money(rewards)}</blockquote>'
+        '\n\n🌐 <b>Ваша подписка:</b>\n<blockquote>'
+        + (f'<code>{escape(url)}</code>' if url else 'Нет доступной ссылки')
+        + '</blockquote>'
     )
     if sub:
         tariff = sub.tariff.name if sub.tariff else 'не выбран'
         limit = '∞' if sub.device_limit == 0 else str(sub.device_limit or '—')
+        status = '✅ <b>Активна</b>' if sub.status_display == '🟢 Активна' else sub.status_display
         text += (
-            f'\n\n<b>📋 Информация о тарифе</b>\n<blockquote>Тариф: {escape(tariff)}\n'
-            f'Устройства (HWID): {device_count}/{limit}\n{sub.status_display}</blockquote>\n'
-            f'Срок действия: {"Бессрочно" if lifetime(sub) else expiry(sub.end_date)}'
+            f'\n\n📋 <b>Информация о тарифе:</b>\n<blockquote>💎 <b>Тариф:</b> {escape(tariff)}\n'
+            f'📱 <b>Устройства (HWID):</b> {device_count}/{limit}\n{status}</blockquote>\n\n'
+            f'🔄 <b>Срок действия:</b> {"Бессрочно" if lifetime(sub) else expiry(sub.end_date)}'
         )
     else:
         text += '\nТариф не выбран.'
@@ -155,7 +168,7 @@ def cabinet(user, invited, rewards, device_count):
     ):
         text += f'\n🎟 Скидка: {user.promo_offer_discount_percent}%'
         if user.imported_offer_periods:
-            text += ' · дни: ' + ', '.join(map(str, user.imported_offer_periods))
+            text += ' · дни: ' + escape(', '.join(map(str, user.imported_offer_periods)))
         if user.promo_offer_discount_expires_at:
             text += ' · до ' + expiry(user.promo_offer_discount_expires_at)
     rows = []
@@ -165,7 +178,7 @@ def cabinet(user, invited, rewards, device_count):
     if settings.is_referral_program_enabled():
         rows.append([button('👥 Реферальная программа', 'acct:referral')])
     rows.extend([[support()], [button('❓ О сервисе', 'acct:about')], [button('Ещё', 'rage:more')], back('ob:home')])
-    return Screen(text, rows)
+    return Screen(text, rows, 'rage-cabinet.png')
 
 
 PLATFORMS = {'ios': 'iOS', 'android': 'Android', 'windows': 'Windows', 'macos': 'macOS'}
@@ -203,8 +216,9 @@ def connection(action, sub):
         buttons = [button(label, 'ob:apps:' + key) for key, label in PLATFORMS.items()]
         end = 'Бессрочно' if lifetime(sub) else expiry(sub.end_date)
         return Screen(
-            f'Срок действия: {end}\n\nНа каком устройстве будете подключаться?',
+            f'⚡ <b>Подключение Rage VPN</b>\nДоступ действует до: {end}\n\nНа каком устройстве будете подключаться?',
             [buttons[:2], buttons[2:], back('ob:home' if action == 'ob:devices' else 'devices')],
+            'rage-connect.png',
         )
     platform = parts[2] if len(parts) >= 3 else ''
     if platform not in AVAILABLE:
@@ -214,12 +228,12 @@ def connection(action, sub):
         buttons = [button(CLIENTS[key], f'ob:guide:{platform}:{key}') for key in AVAILABLE[platform]]
         rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
         return Screen(
-            PLATFORMS[platform] + ' · Какое приложение у вас установлено?',
-            [*rows, [button('У меня нет ни одного', 'ob:install:' + platform)], back('ob:devices')],
+            PLATFORMS[platform] + ' — подключение\nКакое из этих приложений у вас уже установлено?',
+            [*rows, [button('🤷 У меня нет ни одного из них', 'ob:install:' + platform)], back('ob:devices')],
         )
     if len(parts) == 3 and parts[1] == 'install':
         return Screen(
-            'Установите приложение для '
+            '📲 <b>Установка</b>\n\nУстановите приложение для '
             + PLATFORMS[platform]
             + '. Доступность приложения в магазине зависит от региона. После установки вернитесь в бот.',
             [
@@ -255,30 +269,30 @@ def connection(action, sub):
             'android': 'Подтвердите системный запрос Android на VPN-подключение.',
             'windows': 'Включите VPN/TUN. Если Windows запросит права администратора, подтвердите запрос.',
         }[platform]
-        instruction = f'Откройте приложение, нажмите «+» и импортируйте подписку из буфера обмена. {permission} Выберите профиль и включите VPN.'
+        instruction = f'1. Скопируйте ссылку кнопкой ниже.\n2. Откройте {CLIENTS[client]}, нажмите «+» и импортируйте подписку из буфера обмена.\n3. {permission} Выберите профиль и включите VPN.'
 
     open_rows = []
     if client != 'v2rayn' and settings.RAGE_CLIENT_IMPORT_ENABLED:
         instruction = (
-            f'Нажмите «Открыть в {CLIENTS[client]}» и подтвердите импорт. Для ручного импорта скопируйте ссылку. '
-            + instruction
+            f'Нажмите «Открыть в {CLIENTS[client]}» и подтвердите импорт.\n\nДля ручной настройки:\n' + instruction
         )
         open_rows.append(
             [
                 InlineKeyboardButton(
-                    text='Открыть в ' + CLIENTS[client],
+                    text='📲 Открыть в ' + CLIENTS[client],
                     url=urljoin(url, f'/open/{client}#{quote(url, safe="")}'),
                 )
             ]
         )
     return Screen(
-        f'<b>Подключение через {CLIENTS[client]}</b>\n\n{instruction}\n\n<code>{url}</code>\n\nПосле подключения вернитесь в бот.',
+        f'📲 <b>Подключение через {CLIENTS[client]}</b>\n\n{instruction}\n\n<code>{escape(url)}</code>\n\nПосле подключения вернитесь в бот.',
         [
             *open_rows,
             [InlineKeyboardButton(text='📋 Скопировать ссылку', copy_text=CopyTextButton(text=url))],
             [button('✅ Готово, я подключился', f'ob:done:{platform}:{client}')],
             back(apps),
         ],
+        GUIDES.get((platform, client)) if settings.RAGE_CLIENT_IMPORT_ENABLED else None,
     )
 
 
@@ -286,19 +300,19 @@ def purchase_receipt(sub, tariff, payment, period):
     limit = '∞' if sub.device_limit == 0 else str(sub.device_limit or '—')
     url = active_link(sub)
     text = (
-        f'<b>Оплата подтверждена</b>\n\nТариф: {escape(tariff.name)}\n'
-        f'Списано: {money(abs(payment.amount_kopeks))}\nПериод: {period} дн.\n'
-        f'Устройства: {limit}\nСрок действия: {expiry(sub.end_date)}'
+        f'✅ <b>Оплата подтверждена</b>\n\n💎 Тариф: {escape(tariff.name)}\n'
+        f'💳 Списано: {money(abs(payment.amount_kopeks))}\n⏳ Период: {period} дн.\n'
+        f'📱 Устройства: {limit}\n📅 Срок действия: {expiry(sub.end_date)}'
     )
     rows = []
     if url:
-        text += f'\n\nВаша подписка:\n<code>{escape(url)}</code>'
+        text += f'\n\n🌐 <b>Ваша подписка:</b>\n<code>{escape(url)}</code>'
         rows.append([button('Подключить устройство', 'connect')])
     return Screen(text, [*rows, [button('👤 Личный кабинет', 'dashboard')], [support()]])
 
 
 def stale():
     return Screen(
-        'Эта кнопка устарела. Откройте личный кабинет, чтобы продолжить.',
+        '⚠️ Эта кнопка устарела. Откройте личный кабинет, чтобы продолжить.',
         [[button('👤 Личный кабинет', 'dashboard')], [support()]],
     )

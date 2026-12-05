@@ -118,7 +118,11 @@ async def renewal(action, callback, user, db, state):
     )
     rows = [
         [
-            button(('✓ ' if p == period else '') + f'{p} дн.', f'rage:quote:{tariff.id}:{p}:{count}')
+            button(
+                ('✓ ' if p == period else '') + f'{p} дн.',
+                f'rage:quote:{tariff.id}:{p}:{count}',
+                style='primary' if p == period else None,
+            )
             for p in periods[i : i + 3]
         ]
         for i in range(0, len(periods), 3)
@@ -133,9 +137,13 @@ async def renewal(action, callback, user, db, state):
         rows.append(row)
     rows.append([button('🎟 Ввести промокод', 'rage:quote_promo')])
     label = 'Оплатить с баланса' if user.balance_kopeks >= pricing.final_total else 'Перейти к оплате'
-    rows.extend([[button(label if pricing.final_total else 'Активировать', 'rage:order:' + token)], back()])
+    rows.extend(
+        [[button(label if pricing.final_total else 'Активировать', 'rage:order:' + token, style='success')], back()]
+    )
     return Screen(
-        f'<b>Подписка · {escape(tariff.name)}</b>\n\nПериод: {period} дн.\nУстройства: {count or "∞"}\n'
+        ('🔄 <b>Продлить подписку</b>' if sub else '🛒 <b>Купить подписку</b>')
+        + f'\n\n💎 Тариф: {escape(tariff.name)}\nПериод: {period} дн.\nУстройства: {count or "∞"}\n'
         f'Цена: {price}\nСрок после оплаты: {expiry(until + timedelta(days=period))}\nБаланс: {money(user.balance_kopeks)}',
         rows,
+        'rage-renew.png' if sub else None,
     )

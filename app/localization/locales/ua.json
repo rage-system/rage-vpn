@@ -7058,5 +7058,9 @@
   "SUBSCRIPTION_MIRROR_MAIN": "Основне",
   "SUBSCRIPTION_MIRROR_SELECTOR": "Посилання: {label} ▾",
   "SUBSCRIPTION_MIRROR_CHOOSE": "Виберіть посилання для підключення:",
-  "SUBSCRIPTION_MIRROR_SELECTED": "Посилання для цього підключення: {label}"
+  "SUBSCRIPTION_MIRROR_SELECTED": "Посилання для цього підключення: {label}",
+  "RAGE_WELCOME": "— Підключення за кілька кроків\n— На телефоні або комп’ютері",
+  "RAGE_ACCESS_UNTIL": "Доступ діє до: {end}",
+  "RAGE_TRIAL_INVITE": "🎁 Спробуй {days} безкоштовно, без картки.",
+  "RAGE_TRIAL_BUTTON": "🎁 Спробувати {days} безкоштовно"
 }

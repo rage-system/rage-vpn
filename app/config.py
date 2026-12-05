@@ -1240,6 +1240,7 @@ class Settings(BaseSettings):
     ETOPLATEZHI_CARD_DISPLAY_NAME: str = 'Карта (Etoplatezhi)'
 
     RAGE_CHAT_NAVIGATION: bool = False
+    RAGE_CUSTOM_EMOJI_ENABLED: bool = False
     RAGE_CLIENT_IMPORT_ENABLED: bool = False
     RAGE_SUBSCRIPTION_ORIGIN: str = 'https://sub.vpnrage.ru'
     MAIN_MENU_MODE: str = 'default'  # 'default' | 'cabinet'

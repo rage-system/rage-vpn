@@ -229,6 +229,26 @@ async def build_main_menu_keyboard(db_user: User, db: AsyncSession, *, extra_fea
     return keyboard
 
 
+async def _edit_main_menu(callback, db_user, texts, db):
+    if settings.RAGE_CHAT_NAVIGATION:
+        from app.handlers.rage.brand import edit_screen
+        from app.handlers.rage.screens import home
+
+        screen = home(db_user)
+        await edit_screen(callback, screen.text, screen.markup, asset=screen.asset)
+        return
+    keyboard = await build_main_menu_keyboard(db_user, db)
+
+    if not await try_edit_rich_main_menu(callback, db_user, texts, db, keyboard):
+        menu_text = await get_main_menu_text(db_user, texts, db)
+        await edit_or_answer_photo(
+            callback=callback,
+            caption=menu_text,
+            keyboard=keyboard,
+            parse_mode='HTML',
+        )
+
+
 async def show_main_menu(
     callback: types.CallbackQuery,
     db_user: User,
@@ -253,16 +273,7 @@ async def show_main_menu(
     db_user.last_activity = datetime.now(UTC)
     await db.commit()
 
-    keyboard = await build_main_menu_keyboard(db_user, db)
-
-    if not await try_edit_rich_main_menu(callback, db_user, texts, db, keyboard):
-        menu_text = await get_main_menu_text(db_user, texts, db)
-        await edit_or_answer_photo(
-            callback=callback,
-            caption=menu_text,
-            keyboard=keyboard,
-            parse_mode='HTML',
-        )
+    await _edit_main_menu(callback, db_user, texts, db)
     if not skip_callback_answer:
         await callback.answer()
 
@@ -1247,16 +1258,7 @@ async def handle_back_to_menu(callback: types.CallbackQuery, state: FSMContext, 
 
     texts = get_texts(db_user.language)
 
-    keyboard = await build_main_menu_keyboard(db_user, db)
-
-    if not await try_edit_rich_main_menu(callback, db_user, texts, db, keyboard):
-        menu_text = await get_main_menu_text(db_user, texts, db)
-        await edit_or_answer_photo(
-            callback=callback,
-            caption=menu_text,
-            keyboard=keyboard,
-            parse_mode='HTML',
-        )
+    await _edit_main_menu(callback, db_user, texts, db)
     await callback.answer()
 
 

@@ -7058,5 +7058,9 @@
   "SUBSCRIPTION_MIRROR_MAIN": "اصلی",
   "SUBSCRIPTION_MIRROR_SELECTOR": "پیوند: {label} ▾",
   "SUBSCRIPTION_MIRROR_CHOOSE": "پیوند اتصال را انتخاب کنید:",
-  "SUBSCRIPTION_MIRROR_SELECTED": "پیوند این اتصال: {label}"
+  "SUBSCRIPTION_MIRROR_SELECTED": "پیوند این اتصال: {label}",
+  "RAGE_WELCOME": "— اتصال در چند گام\n— روی گوشی یا رایانه",
+  "RAGE_ACCESS_UNTIL": "اعتبار دسترسی تا {end}",
+  "RAGE_TRIAL_INVITE": "🎁 به مدت {days} رایگان امتحان کن. نیازی به کارت نیست.",
+  "RAGE_TRIAL_BUTTON": "🎁 آزمایش رایگان برای {days}"
 }

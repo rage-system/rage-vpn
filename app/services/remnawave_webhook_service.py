@@ -1118,7 +1118,10 @@ class RemnaWaveWebhookService:
 
         if format_kwargs:
             try:
-                message = message.format(**format_kwargs)
+                telegram_kwargs = dict(format_kwargs)
+                if telegram_kwargs.get('tariff_label'):
+                    telegram_kwargs['tariff_label'] = html.escape(telegram_kwargs['tariff_label'])
+                message = message.format(**telegram_kwargs)
             except (KeyError, IndexError):
                 logger.warning('Failed to format message with kwargs', text_key=text_key, format_kwargs=format_kwargs)
                 return

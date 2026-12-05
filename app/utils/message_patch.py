@@ -2,11 +2,12 @@ import hashlib
 import html as html_module
 import re
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 import structlog
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import FSInputFile, InaccessibleMessage, InputMediaPhoto, Message
 
 from app.config import settings
@@ -345,6 +346,15 @@ async def _answer_with_photo(self: Message, text: str = None, **kwargs):
         raise
 
 
+async def retire_menu_message(message: Message) -> None:
+    """Remove a replaced menu, or disable its buttons if Telegram refuses deletion."""
+    try:
+        await message.delete()
+    except TelegramAPIError:
+        with suppress(TelegramAPIError):
+            await message.edit_reply_markup(reply_markup=None)
+
+
 async def _edit_with_photo(self: Message, text: str, **kwargs):
     # Уважаем флаг в рантайме: если логотип выключен — не подменяем редактирование
     if not settings.ENABLE_LOGO_MODE:
@@ -352,6 +362,10 @@ async def _edit_with_photo(self: Message, text: str, **kwargs):
         # Медиа-сообщения (фото/видео из рассылки и т.д.) не имеют text — edit_text упадёт.
         # Удаляем старое сообщение и отправляем новое.
         if self.text is None:
+            if settings.RAGE_CHAT_NAVIGATION and self.chat.type == 'private':
+                result = await _original_answer(self, text, **kwargs)
+                await retire_menu_message(self)
+                return result
             try:
                 await self.delete()
             except TelegramBadRequest:

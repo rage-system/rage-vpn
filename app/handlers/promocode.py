@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from html import escape
 
 import structlog
 from aiogram import Bot, Dispatcher, F, types
@@ -189,7 +190,7 @@ async def _process_code(message, db_user, state, db, code, *, from_link=False):
                 0, [types.InlineKeyboardButton(text='Подключить устройство', callback_data='connect')]
             )
         await message.answer(
-            texts.PROMOCODE_SUCCESS.format(description=result['description']),
+            texts.PROMOCODE_SUCCESS.format(description=escape(result['description'])),
             reply_markup=keyboard,
         )
         if not from_link:
@@ -299,7 +300,7 @@ async def handle_promo_subscription_select(
         promo_limiter.record_activation(callback.from_user.id)
         if callback.message:
             await callback.message.edit_text(
-                texts.PROMOCODE_SUCCESS.format(description=result['description']),
+                texts.PROMOCODE_SUCCESS.format(description=escape(result['description'])),
                 reply_markup=get_back_keyboard(db_user.language),
             )
     else:

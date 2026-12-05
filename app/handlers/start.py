@@ -328,6 +328,20 @@ async def answer_menu_with_media(message, text: str, keyboard, db) -> None:
     """
     from app.utils.message_patch import caption_exceeds_telegram_limit
 
+    if settings.RAGE_CHAT_NAVIGATION:
+        from app.handlers.rage.brand import START_VIDEO, render
+        from app.services.start_media_service import get_start_video_file_id
+
+        await render(
+            message.bot,
+            message.chat.id,
+            text,
+            keyboard,
+            asset=START_VIDEO,
+            preferred_id=await get_start_video_file_id(db),
+        )
+        return
+
     if not caption_exceeds_telegram_limit(text):
         from app.services.start_media_service import get_start_video_file_id
 
@@ -367,6 +381,13 @@ async def send_menu_with_media(
     Сбой отправки видео не должен лишать пользователя меню: падаем на фото/текст.
     """
     from app.utils.message_patch import _cache_logo_file_id, caption_exceeds_telegram_limit, get_logo_media
+
+    if settings.RAGE_CHAT_NAVIGATION:
+        from app.handlers.rage.brand import START_VIDEO, render
+        from app.services.start_media_service import get_start_video_file_id
+
+        await render(bot, chat_id, text, keyboard, asset=START_VIDEO, preferred_id=await get_start_video_file_id(db))
+        return
 
     caption_fits = not caption_exceeds_telegram_limit(text)
 

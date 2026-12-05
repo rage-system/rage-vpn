@@ -221,7 +221,7 @@ async def test_old_buttons_through_dispatcher_cannot_execute(action, state, monk
     navigation.register_handlers(dp)
     user, _ = account('active')
     display = AsyncMock()
-    monkeypatch.setattr(navigation, 'edit_or_answer_photo', display)
+    monkeypatch.setattr(navigation, 'edit_screen', display)
     monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
     for _ in range(2):
         await dp.callback_query.trigger(tap(action), db_user=user, db=None, state=state)
@@ -235,7 +235,7 @@ async def test_foreign_button_never_reads_owner_or_renders(state, monkeypatch):
     answer = AsyncMock()
     display = AsyncMock()
     monkeypatch.setattr(CallbackQuery, 'answer', answer)
-    monkeypatch.setattr(navigation, 'edit_or_answer_photo', display)
+    monkeypatch.setattr(navigation, 'edit_screen', display)
     await navigation.navigate(tap('dashboard', owner=102), account('active')[0], None, state)
     answer.assert_awaited_once()
     display.assert_not_awaited()
@@ -304,13 +304,16 @@ async def test_device_confirmation_survives_reorder_and_rejects_replay(state, mo
 
 async def test_promo_back_cancel_timeout_and_deep_link(state, monkeypatch):
     user, _ = account()
-    monkeypatch.setattr(navigation, 'edit_or_answer_photo', AsyncMock())
+    monkeypatch.setattr(navigation, 'edit_screen', AsyncMock())
     monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
     await navigation.navigate(tap('promo:cabinet'), user, None, state)
     assert await state.get_state() == PromoCodeStates.waiting_for_code.state
     assert (await state.get_data())['rage_promo_origin'] == 'dashboard'
     message = SimpleNamespace(chat=SimpleNamespace(id=101), text='/cancel@test', answer=AsyncMock(), bot=None)
+    draw = AsyncMock()
+    monkeypatch.setattr(navigation, 'render', draw)
     await navigation.command(message, user, state)
+    assert draw.await_args.kwargs['asset'] == screens.START_VIDEO
     assert await state.get_state() is None
     await state.update_data(rage_promo_until=1)
     activate = AsyncMock(return_value={'success': True, 'description': 'synthetic'})
@@ -509,7 +512,7 @@ async def test_registered_start_entry_preserves_payload_through_registration(pay
 async def test_promo_in_quote_preserves_selected_period_and_allows_retry(state, monkeypatch):
     user, _ = account()
     await state.update_data(rage_quote={'selection': 'rage:quote:1:90:3'})
-    monkeypatch.setattr(navigation, 'edit_or_answer_photo', AsyncMock())
+    monkeypatch.setattr(navigation, 'edit_screen', AsyncMock())
     monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
     await navigation.navigate(tap('rage:quote_promo'), user, None, state)
     assert (await state.get_data())['rage_promo_origin'] == 'rage:quote:1:90:3'
@@ -558,7 +561,7 @@ async def test_referral_card_invite_paid_pending_and_back(monkeypatch):
 )
 async def test_legacy_readonly_destination_and_back(action, expected, state, monkeypatch):
     display = AsyncMock()
-    monkeypatch.setattr(navigation, 'edit_or_answer_photo', display)
+    monkeypatch.setattr(navigation, 'edit_screen', display)
     monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
     await navigation.navigate(tap(action), account('active')[0], None, state)
     rows = display.await_args.args[2].inline_keyboard
@@ -575,7 +578,7 @@ async def test_cancel_only_current_checkout(current, deleted, state, monkeypatch
     remove = AsyncMock(return_value=True)
     monkeypatch.setattr(navigation.user_cart_service, 'delete_processed_cart', remove)
     display = AsyncMock()
-    monkeypatch.setattr(navigation, 'edit_or_answer_photo', display)
+    monkeypatch.setattr(navigation, 'edit_screen', display)
     monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
     await navigation.navigate(tap('rage:cancel_cart:mine'), user, None, state)
     if deleted:
@@ -592,7 +595,7 @@ async def test_old_period_opens_fresh_form_without_purchase(state, monkeypatch):
     native = AsyncMock()
     monkeypatch.setattr(checkout, 'select_tariff_period', native)
     display = AsyncMock()
-    monkeypatch.setattr(navigation, 'edit_or_answer_photo', display)
+    monkeypatch.setattr(navigation, 'edit_screen', display)
     monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
     await navigation.navigate(tap('rn:p:90'), user, None, state)
     assert 'Цена: 249 ₽' in display.await_args.args[1]
