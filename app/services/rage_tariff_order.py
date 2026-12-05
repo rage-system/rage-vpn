@@ -14,6 +14,7 @@ from app.database.crud.user import add_user_balance, lock_user_for_pricing
 from app.database.models import FreekassaPayment, PlategaPayment, ReferralEarning, TransactionType
 from app.services.freekassa_service import FREEKASSA_PAYMENT_SYSTEMS, freekassa_service
 from app.services.payment_method_config_service import get_enabled_methods_for_user
+from app.services.rage_device_order import RageDeviceOrder, fulfil_device_order
 from app.services.referral_service import referral_payment_reward
 from app.services.referral_withdrawal_service import referral_withdrawal_service
 from app.utils.subscription_utils import imported_panel_write_blocked
@@ -72,6 +73,10 @@ class RageTariffOrder:
             user.promo_offer_discount_percent if discounted else 0,
             user.promo_offer_discount_source if discounted else None,
         )
+
+    @property
+    def description(self):
+        return f'Подписка Rage VPN на {self.period_days} дн.'
 
     @property
     def cart(self):
@@ -185,7 +190,7 @@ async def create_invoice(db, order, user, method):
         order_id=order_id,
         amount_kopeks=order.amount,
         currency='RUB',
-        description=f'Подписка Rage VPN на {order.period_days} дн.',
+        description=order.description,
         metadata_json={
             'type': ORDER_TYPE,
             'merchant_id': freekassa_service.shop_id,
@@ -238,11 +243,19 @@ async def finish_provider_payment(db, payment: FreekassaPayment | PlategaPayment
     payment = await lock_payment(db, payment_id)
     if payment.transaction_id or payment.status == 'review':
         return True
-    order = RageTariffOrder(**payment.metadata_json['order'])
+    if not payment.is_paid or payment.status != 'paid_waiting':
+        return False
+    terms = payment.metadata_json['order']
+    device_order = terms.get('kind') == 'add_devices'
+    order = RageDeviceOrder(**terms) if device_order else RageTariffOrder(**terms)
     if order.amount != payment.amount_kopeks or order.user_id != payment.user_id:
         raise ValueError('Inconsistent Rage order')
     user = await lock_user_for_pricing(db, order.user_id)
-    if await fulfill(db, order, user, payment=payment, bot=bot):
+    if device_order:
+        fulfilled = await fulfil_device_order(db, user, order, payment)
+    else:
+        fulfilled = await fulfill(db, order, user, payment=payment, bot=bot)
+    if fulfilled:
         return True
     # Provisioning can roll back its own work. Preserve the independently recorded receipt.
     await db.rollback()

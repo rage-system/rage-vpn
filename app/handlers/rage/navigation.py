@@ -25,6 +25,7 @@ from app.utils.user_utils import get_effective_referral_commission_percent
 from . import screens
 from .brand import edit_screen, render
 from .checkout import renewal
+from .device_checkout import pay_for_devices
 from .devices import device_screen
 from .payment import latest_payment_action, payment_status
 from .preferences import preferences
@@ -214,6 +215,19 @@ async def navigate(callback, db_user, db, state):
                 back(),
             ],
         )
+    elif action.startswith('rage:devicepay:'):
+        screen = await pay_for_devices(action, db_user, db, state)
+    elif action.startswith('topup_amount|'):
+        cart = await user_cart_service.get_user_cart(db_user.id)
+        if cart and cart.get('cart_mode') == 'add_devices':
+            screen = Screen(
+                'Откройте докупку устройств и подтвердите актуальное количество.',
+                [[button('Докупить устройство', 'subscription_change_devices')], back('devices')],
+            )
+        elif cart:
+            screen = await renewal('acct:renew', callback, db_user, db, state)
+        else:
+            screen = stale()
     elif action in PURCHASE_ENTRIES or action == 'balance_topup' or action.startswith('topup_'):
         screen = await renewal('acct:renew', callback, db_user, db, state)
     elif action == 'rage:more':

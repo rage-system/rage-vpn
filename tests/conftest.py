@@ -16,6 +16,9 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 # Подменяем параметры подключения к БД, чтобы SQLAlchemy не требовал aiosqlite.
+# A developer checkout can contain real panel and payment credentials.
+# Tests provide synthetic settings and must never implicitly load the checkout's .env.
+os.environ['BEDOLAGA_ENV_FILE'] = os.devnull
 os.environ.setdefault('DATABASE_MODE', 'postgresql')
 os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://user:pass@localhost/test_db')
 os.environ.setdefault('BOT_TOKEN', 'test-token')

@@ -4,9 +4,13 @@ The caller must resolve the purchase target and check ownership first. A catalog
 purchase can resolve to an existing paid subscription: it is not a new purchase.
 """
 
+import math
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from app.config import settings
+from app.services.pricing_engine import PricingEngine
+from app.utils.pricing_utils import apply_percentage_discount, calculate_prorated_price
 from app.utils.subscription_utils import resolve_tariff_purchase_device_limit
 
 
@@ -71,3 +75,12 @@ def resolve_purchase_device_selection(
         max_limit=maximum if reason is None else None,
         reason=reason,
     )
+
+
+def prorated_device_price(user, sub, target, included, monthly_price):
+    extra = max(0, target - max(sub.device_limit, included or 0))
+    days = max(1, math.ceil((sub.end_date - datetime.now(UTC)).total_seconds() / 86400))
+    percent = PricingEngine.get_addon_discount_percent(user, 'devices', days)
+    discounted, discount = apply_percentage_discount(extra * monthly_price, percent)
+    price, charged_days = calculate_prorated_price(discounted, sub.end_date)
+    return price, charged_days, int(discount * charged_days / 30), percent

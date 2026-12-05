@@ -719,3 +719,19 @@ def test_order_requires_a_writable_panel_account(monkeypatch, restriction):
         user.subscription.imported_panel_identity[restriction] = restriction == 'review_expiry'
     assert not screens.renewable(user)
     assert 'acct:renew' not in [key for row in actions(screens.cabinet(user, 0, 0, 0)) for key in row]
+
+
+@pytest.mark.parametrize('cart', [None, {'cart_mode': 'add_devices'}])
+async def test_old_device_topup_never_opens_tariff(cart, state, monkeypatch):
+    display = AsyncMock()
+    renew = AsyncMock()
+    monkeypatch.setattr(navigation, 'edit_screen', display)
+    monkeypatch.setattr(navigation, 'renewal', renew)
+    monkeypatch.setattr(navigation.user_cart_service, 'get_user_cart', AsyncMock(return_value=cart))
+    monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
+    await navigation.navigate(tap('topup_amount|platega_m2|12000'), account('active')[0], None, state)
+    renew.assert_not_awaited()
+    if cart:
+        assert display.await_args.args[2].inline_keyboard[0][0].callback_data == 'subscription_change_devices'
+    else:
+        assert 'устарела' in display.await_args.args[1]

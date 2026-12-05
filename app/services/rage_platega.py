@@ -51,7 +51,7 @@ async def create_invoice(db, order, user, code):
         user_id=user.id,
         amount_kopeks=order.amount,
         currency='RUB',
-        description=f'Подписка Rage VPN на {order.period_days} дн.',
+        description=order.description,
         status='PENDING',
         payment_method_code=code,
         correlation_id=correlation,

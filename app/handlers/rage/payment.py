@@ -2,15 +2,19 @@
 
 from datetime import UTC, datetime
 
+import structlog
 from aiogram.types import InlineKeyboardButton
 from sqlalchemy import literal, select, union_all
 
 from app.database.crud.freekassa import get_freekassa_payment_by_id
 from app.database.crud.platega import get_platega_payment_by_id
 from app.database.models import FreekassaPayment, PlategaPayment
-from app.services.rage_tariff_order import ORDER_TYPE, is_direct_payment
+from app.services.rage_tariff_order import ORDER_TYPE, finish_provider_payment, is_direct_payment
 
 from .screens import Screen, active_link, back, button, money, stale, support
+
+
+logger = structlog.get_logger(__name__)
 
 
 def status_action(payment):
@@ -45,6 +49,23 @@ async def payment_status(action, user, db):
     payment = await get_payment(db, int(payment_id))
     if not payment or payment.user_id != user.id or (pg and not is_direct_payment(payment)):
         return stale()
+    if (
+        payment.status == 'paid_waiting'
+        and payment.is_paid
+        and is_direct_payment(payment)
+        and payment.metadata_json['order'].get('kind') == 'add_devices'
+    ):
+        # A previous authenticated receipt already recorded the money. Reconcile only its device limit.
+        try:
+            await finish_provider_payment(db, payment, None)
+        except Exception as error:
+            logger.warning(
+                'Device limit reconciliation deferred', payment_id=int(payment_id), error_type=type(error).__name__
+            )
+            await db.rollback()
+        await db.refresh(payment)
+        await db.refresh(user)
+        await db.refresh(user, ['subscriptions'])
     provider = 'Platega' if pg else 'FreeKassa'
     success = (payment.status == 'CONFIRMED' and payment.is_paid) if pg else payment.is_success
     rows = []
@@ -77,7 +98,12 @@ async def payment_status(action, user, db):
     details = ''
     if is_direct_payment(payment):
         order = payment.metadata_json['order']
-        details = (
-            f'Заказ №{payment.id} · {int(order["period_days"])} дн. · устройств: {int(order["device_limit"]) or "∞"}\n'
-        )
+        if order.get('kind') == 'add_devices':
+            details = f'Докупка устройств · лимит {int(order["old_limit"])} → {int(order["device_limit"])}\n'
+            if payment.status == 'paid_waiting':
+                status = 'Оплата получена. Ожидаем подтверждения лимита устройств.'
+            elif success:
+                status = 'Оплата подтверждена. Лимит устройств увеличен.'
+        else:
+            details = f'Заказ №{payment.id} · {int(order["period_days"])} дн. · устройств: {int(order["device_limit"]) or "∞"}\n'
     return Screen(f'💳 <b>Оплата · {provider}</b>\n\n{details}Сумма: {money(payment.amount_kopeks)}\n{status}', rows)

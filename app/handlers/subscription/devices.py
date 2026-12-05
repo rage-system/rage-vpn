@@ -36,6 +36,7 @@ from app.localization.texts import get_texts
 from app.services.pricing_engine import PricingEngine
 from app.services.remnawave_service import RemnaWaveService
 from app.services.subscription_service import SubscriptionService
+from app.services.tariff_purchase_devices import prorated_device_price
 from app.services.user_cart_service import user_cart_service
 from app.states import SubscriptionStates
 from app.utils.legacy_subscription import is_legacy_subscription
@@ -273,6 +274,9 @@ async def handle_change_devices(
     # В мульти-тарифе кнопка "назад" ведёт к детальному виду подписки
     back_cb = f'sm:{sub_id}' if settings.is_multi_tariff_enabled() and sub_id else 'subscription_settings'
 
+    if settings.RAGE_CHAT_NAVIGATION and not settings.is_multi_tariff_enabled():
+        back_cb = 'devices'
+
     await callback.message.edit_text(
         prompt_text,
         reply_markup=get_change_devices_keyboard(
@@ -376,43 +380,10 @@ async def confirm_change_devices(
     devices_difference = new_devices_count - current_devices
 
     if devices_difference > 0:
-        additional_devices = devices_difference
-
-        # Устройства в пределах тарифного лимита — бесплатные
-        if tariff:
-            tariff_included = tariff.device_limit or 0
-            if current_devices < tariff_included:
-                free_devices = tariff_included - current_devices
-                chargeable_devices = max(0, additional_devices - free_devices)
-            else:
-                chargeable_devices = additional_devices
-        elif current_devices < settings.DEFAULT_DEVICE_LIMIT:
-            free_devices = settings.DEFAULT_DEVICE_LIMIT - current_devices
-            chargeable_devices = max(0, additional_devices - free_devices)
-        else:
-            chargeable_devices = additional_devices
-
-        devices_price_per_month = chargeable_devices * price_per_device
-
-        # Считаем стоимость по оставшимся дням подписки.
-        # Прорейт по фактическому остатку — как трафик/серверы (calculate_prorated_price),
-        # без потолка: устройство активно до конца подписки, на продлении доначисляется
-        # через pricing_engine.
-        now = datetime.now(UTC)
-        days_left = max(1, math.ceil((subscription.end_date - now).total_seconds() / 86400))
-        period_hint_days = days_left
-
-        devices_discount_percent = PricingEngine.get_addon_discount_percent(
-            db_user,
-            'devices',
-            period_hint_days,
+        included = tariff.device_limit if tariff else settings.DEFAULT_DEVICE_LIMIT
+        price, charged_days, total_discount, devices_discount_percent = prorated_device_price(
+            db_user, subscription, new_devices_count, included, price_per_device
         )
-        discounted_per_month, discount_per_month = apply_percentage_discount(
-            devices_price_per_month,
-            devices_discount_percent,
-        )
-        price, charged_days = calculate_prorated_price(discounted_per_month, subscription.end_date)
-        total_discount = int(discount_per_month * charged_days / 30)
         period_label = (
             texts.t('SUBSCRIPTION_UI_DAYS_SHORT', '{days} дн.').format(days=charged_days)
             if charged_days > 1
@@ -420,6 +391,16 @@ async def confirm_change_devices(
         )
 
         if price > 0 and db_user.balance_kopeks < price:
+            if (
+                settings.RAGE_CHAT_NAVIGATION
+                and not settings.is_multi_tariff_enabled()
+                and tariff
+                and not tariff.is_daily
+            ):
+                from app.handlers.rage.device_checkout import show_device_payment
+
+                await show_device_payment(callback, db, state, db_user, subscription, tariff, new_devices_count, price)
+                return
             missing_kopeks = price - db_user.balance_kopeks
             required_text = texts.t('SUBSCRIPTION_UI_PRICE_FOR_PERIOD', '{price} (за {period})').format(
                 price=texts.format_price(price), period=period_label
@@ -1689,6 +1670,11 @@ async def confirm_add_devices(callback: types.CallbackQuery, db_user: User, db: 
     )
 
     if price > 0 and db_user.balance_kopeks < price:
+        if settings.RAGE_CHAT_NAVIGATION and not settings.is_multi_tariff_enabled() and tariff and not tariff.is_daily:
+            from app.handlers.rage.device_checkout import show_device_payment
+
+            await show_device_payment(callback, db, state, db_user, subscription, tariff, new_total_devices, price)
+            return
         missing_kopeks = price - db_user.balance_kopeks
         required_text = texts.t('SUBSCRIPTION_UI_PRICE_FOR_PERIOD', '{price} (за {period})').format(
             price=texts.format_price(price), period=period_label

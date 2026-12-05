@@ -435,3 +435,145 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
         await c.db.refresh(c.user, ['subscriptions'])
         assert 'подтверждена' in (await payment_status(status_key, c.user, c.db)).text
         assert not await c.db.scalar(select(Transaction.id).where(Transaction.type == 'deposit'))
+
+
+@pytest.mark.parametrize('flow', ['settle', 'timeout', 'offline', 'changed_term', 'under_minimum', 'cart_changed'])
+async def test_device_addon_checkout(postgres_database, monkeypatch, gateway, flow):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from app.database.models import PlategaPayment
+    from app.handlers.rage import device_checkout
+    from app.handlers.rage.payment import payment_status
+    from app.handlers.subscription.devices import confirm_change_devices
+    from app.services.payment.platega import PlategaPaymentMixin
+    from app.services.platega_service import PlategaService
+    from app.services.remnawave_service import RemnaWaveService
+
+    external = '9c999999-0000-4000-8000-000000000003'
+    create = AsyncMock(return_value={'transactionId': external, 'redirect': 'https://test.invalid/addon'})
+    monkeypatch.setattr(PlategaService, 'create_payment', create)
+    async with checkout(postgres_database, monkeypatch) as c:
+        enable_platega(monkeypatch)
+        for key, value in {
+            'PLATEGA_ACTIVE_METHODS': '2,13',
+            'RAGE_CHAT_NAVIGATION': True,
+            'REMNAWAVE_READ_ONLY': False,
+            'FREEKASSA_ENABLED': False,
+        }.items():
+            monkeypatch.setattr(settings, key, value)
+        await ensure_payment_method_configs(c.db)
+        c.user.balance_kopeks = 25
+        c.sub.remnawave_short_uuid = 'test-code'
+        c.sub.tariff.device_price_kopeks = 600 if flow == 'under_minimum' else 72000
+        await c.db.commit()
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+        edit = AsyncMock()
+        monkeypatch.setattr(device_checkout, 'edit_screen', edit)
+        cart = {'cart_mode': 'add_devices', 'subscription_id': c.sub.id} if flow in {'settle', 'cart_changed'} else None
+        monkeypatch.setattr(device_checkout.user_cart_service, 'get_user_cart', AsyncMock(return_value=cart))
+        discard = AsyncMock(return_value=flow != 'cart_changed')
+        monkeypatch.setattr(device_checkout.user_cart_service, 'delete_processed_cart', discard)
+        await confirm_change_devices(SimpleNamespace(data='change_devices_4', answer=AsyncMock()), c.user, c.db, state)
+        _, summary, markup = edit.await_args.args
+        assert 'Докупка устройств' in summary and '3 → 4' in summary
+        actions = {b.text: b.callback_data for row in markup.inline_keyboard for b in row}
+        if flow == 'under_minimum':
+            assert 'нет доступных способов' in summary and not any('devicepay' in a for a in actions.values() if a)
+            create.assert_not_awaited()
+            return
+        assert {'СБП', 'Криптовалюта'} <= actions.keys()
+        action = actions['СБП']
+        discard.assert_not_awaited()
+        screen = await device_checkout.pay_for_devices(action, c.user, c.db, state)
+        if cart:
+            discard.assert_awaited_once_with(c.user.id, cart)
+        if flow == 'cart_changed':
+            assert 'устарела' in screen.text
+            create.assert_not_awaited()
+            return
+        assert 'Докупка устройств' in screen.text and screen.rows[0][0].url == 'https://test.invalid/addon'
+        assert 'устарела' in (await device_checkout.pay_for_devices(action, c.user, c.db, state)).text
+        await confirm_change_devices(SimpleNamespace(data='change_devices_4', answer=AsyncMock()), c.user, c.db, state)
+        crypto = next(
+            b.callback_data for row in edit.await_args.args[2].inline_keyboard for b in row if b.text == 'Криптовалюта'
+        )
+        assert 'уже есть счёт' in (await device_checkout.pay_for_devices(crypto, c.user, c.db, state)).text
+        create.assert_awaited_once()
+        assert create.await_args.kwargs['amount'] == 120
+        [payment] = (await c.db.scalars(select(PlategaPayment))).all()
+        payment_id = payment.id
+        callback = dict(
+            id=external, amount=120, currency='RUB', paymentMethod=2, status='CONFIRMED', payload=payment.payload
+        )
+        panel_user = SimpleNamespace(
+            id=9001,
+            telegram_id=101,
+            short_uuid='test-code',
+            status=SimpleNamespace(value='ACTIVE'),
+            expire_at=c.end.replace(microsecond=c.end.microsecond // 1000 * 1000),
+            hwid_device_limit=3,
+        )
+
+        async def change_limit(panel_id, *, hwid_device_limit):
+            assert panel_id == 9001 and hwid_device_limit == 4
+            panel_user.hwid_device_limit = hwid_device_limit
+            if flow == 'timeout':
+                raise TimeoutError
+            return panel_user
+
+        api = SimpleNamespace(
+            get_user_by_id=AsyncMock(return_value=panel_user), update_user=AsyncMock(side_effect=change_limit)
+        )
+
+        @asynccontextmanager
+        async def panel(self):
+            yield api
+
+        monkeypatch.setattr(RemnaWaveService, 'get_api_client', panel)
+        monkeypatch.setattr('app.services.rage_device_order.emit_transaction_side_effects', AsyncMock())
+        if flow == 'changed_term':
+            c.sub.end_date += timedelta(days=1)
+        await c.db.commit()
+        processor = PlategaPaymentMixin()
+        processor.platega_service = PlategaService()
+
+        async def webhook(db):
+            try:
+                return await processor.process_platega_webhook(db, callback)
+            finally:
+                await db.rollback()
+
+        if flow == 'offline':
+            api.get_user_by_id.side_effect = TimeoutError()
+            with pytest.raises(TimeoutError):
+                await webhook(c.db)
+            await c.db.refresh(payment)
+            assert payment.status == 'paid_waiting' and payment.is_paid
+            await c.db.refresh(c.user)
+            await c.db.refresh(c.user, ['subscriptions'])
+            action = f'rage:payment:pg:{payment_id}'
+            assert 'Ожидаем подтверждения лимита' in (await payment_status(action, c.user, c.db)).text
+            api.get_user_by_id.side_effect = None
+            assert 'Лимит устройств увеличен' in (await payment_status(action, c.user, c.db)).text
+            await c.db.commit()
+        async with AsyncSession(c.db.bind, expire_on_commit=False) as other:
+            assert all(await asyncio.gather(webhook(c.db), webhook(other)))
+        await c.db.refresh(c.user)
+        await c.db.refresh(c.user, ['subscriptions'])
+        await c.db.refresh(c.sub)
+        await c.db.refresh(payment)
+        assert c.user.balance_kopeks == 25 and c.sub.remnawave_short_uuid == 'test-code' and c.sub.tariff_id == 1
+        if flow == 'changed_term':
+            assert c.sub.device_limit == 3 and c.sub.end_date == c.end + timedelta(days=1)
+            assert payment.status == 'review' and payment.is_paid and not payment.transaction_id
+            api.update_user.assert_not_awaited()
+        else:
+            assert c.sub.device_limit == 4 and c.sub.end_date == c.end
+            api.update_user.assert_awaited_once()
+            assert payment.status == 'CONFIRMED' and payment.is_paid
+            [txn] = (await c.db.scalars(select(Transaction))).all()
+            assert (txn.id, txn.amount_kopeks, txn.external_id) == (payment.transaction_id, -12000, external)
+            assert (
+                'Лимит устройств увеличен' in (await payment_status(f'rage:payment:pg:{payment_id}', c.user, c.db)).text
+            )
