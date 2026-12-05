@@ -1,0 +1,18 @@
+# Public host only. The renderer calls the separate loopback listener for authorization and native JSON.
+(rage_client_formats) {
+    @explicitFormat path_regexp ^/api/sub/[A-Za-z0-9_-]{1,128}/(singbox|mihomo|links|base64)$
+    handle @explicitFormat {
+        reverse_proxy 127.0.0.1:3011 {
+            header_up X-Real-IP {http.request.remote.host}
+        }
+    }
+    @formatClient {
+        path_regexp ^/api/sub/[A-Za-z0-9_-]{1,128}$
+        header_regexp User-Agent "(?i)^(karing|sing-box|singbox|rabbit[ -]?hole|mihomo|clash|v2rayng|curl|shadowrocket|streisand|nekobox)"
+    }
+    handle @formatClient {
+        reverse_proxy 127.0.0.1:3011 {
+            header_up X-Real-IP {http.request.remote.host}
+        }
+    }
+}

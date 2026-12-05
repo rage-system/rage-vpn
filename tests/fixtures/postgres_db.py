@@ -113,6 +113,9 @@ async def _recreate_schema(dsn: str) -> None:
             )
         async with engine.begin() as conn:
             await conn.execute(text(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT_MS}ms'"))
+            # PostgreSQL keeps tables in other schemas when their FK to public is dropped.
+            # Reset migration-owned journals together with the test database.
+            await conn.execute(text('DROP SCHEMA IF EXISTS rage_delivery, rage_import CASCADE'))
             await conn.execute(text('DROP SCHEMA IF EXISTS public CASCADE'))
             await conn.execute(text('CREATE SCHEMA public'))
         async with engine.begin() as conn:
