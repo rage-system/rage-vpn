@@ -231,7 +231,10 @@ async def fulfill(db, order, user, *, payment=None, bot=None):
 
 async def finish_provider_payment(db, payment: FreekassaPayment | PlategaPayment, bot):
     """Acknowledge the money independently of subscription issuance; retries lock the same receipt."""
+    from app.handlers.rage.payment import send_order_confirmation, status_action
+
     payment_id = payment.id
+    action = status_action(payment)
     lock_payment = (
         platega.get_platega_payment_by_id_for_update
         if isinstance(payment, PlategaPayment)
@@ -251,19 +254,31 @@ async def finish_provider_payment(db, payment: FreekassaPayment | PlategaPayment
     if order.amount != payment.amount_kopeks or order.user_id != payment.user_id:
         raise ValueError('Inconsistent Rage order')
     user = await lock_user_for_pricing(db, order.user_id)
+    chat_id = user.telegram_id
     if device_order:
         fulfilled = await fulfil_device_order(db, user, order, payment)
     else:
         fulfilled = await fulfill(db, order, user, payment=payment, bot=bot)
-    if fulfilled:
-        return True
-    # Provisioning can roll back its own work. Preserve the independently recorded receipt.
-    await db.rollback()
-    payment = await lock_payment(db, payment_id)
-    if not payment.transaction_id:
+    if not fulfilled:
+        # Provisioning can roll back its own work. Preserve the independently recorded receipt.
+        await db.rollback()
+        payment = await lock_payment(db, payment_id)
+        if payment.transaction_id or payment.status == 'review':
+            return True
         payment.status = 'review'
         logger.warning('Paid Rage order requires review', payment_id=payment.id)
-    await db.commit()
+        await db.commit()
+
+    # Only the invocation which committed settlement (or review) sends a message.
+    # A transport failure cannot roll back money or cause a second grant on webhook replay.
+    receipts = settings.RAGE_PAYMENT_RECEIPTS_ENABLED
+    if bot and chat_id and (settings.is_notifications_enabled() if receipts is None else receipts):
+        try:
+            await send_order_confirmation(bot, chat_id, action, order, review=not fulfilled)
+        except Exception as error:
+            logger.warning(
+                'Rage payment confirmation delivery failed', payment_id=payment_id, error_type=type(error).__name__
+            )
     return True
 
 

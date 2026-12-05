@@ -1365,7 +1365,8 @@ async def _auto_purchase_tariff(
         )
 
     # Send user notification only for Telegram users
-    if bot and user.telegram_id and settings.is_notifications_enabled():
+    # Direct provider purchases send their confirmation in finish_provider_payment.
+    if provider_payment is None and bot and user.telegram_id and settings.is_notifications_enabled():
         try:
             texts = get_texts(getattr(user, 'language', 'ru'))
             period_label = format_period_description(period_days, getattr(user, 'language', 'ru'))

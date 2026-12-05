@@ -11,6 +11,7 @@ from app.database.crud.platega import get_platega_payment_by_id
 from app.database.models import FreekassaPayment, PlategaPayment
 from app.services.rage_tariff_order import ORDER_TYPE, finish_provider_payment, is_direct_payment
 
+from .brand import render
 from .screens import Screen, active_link, back, button, money, stale, support
 
 
@@ -20,6 +21,20 @@ logger = structlog.get_logger(__name__)
 def status_action(payment):
     prefix = 'rage:payment:pg:' if isinstance(payment, PlategaPayment) else 'rage:payment:'
     return prefix + str(payment.id)
+
+
+async def send_order_confirmation(bot, chat_id, action, order, *, review):
+    if review:
+        message = f'Оплата {money(order.amount)} получена. Заказ требует сверки. Повторно оплачивать не нужно.'
+        rows = [[support()]]
+    elif order.kind == 'add_devices':
+        message = f'✅ Оплата {money(order.amount)} подтверждена. Лимит устройств увеличен с {order.old_limit} до {order.device_limit}.'
+        rows = [[button('📱 Устройства', 'devices')]]
+    else:
+        message = f'✅ Получена оплата {money(order.amount)} за подписку на {order.period_days} дн.'
+        rows = [[button('👤 Личный кабинет', 'dashboard')]]
+    rows.append([button('Статус заказа', action)])
+    await render(bot, chat_id, message, Screen(message, rows).markup)
 
 
 async def latest_payment_action(db, user_id):

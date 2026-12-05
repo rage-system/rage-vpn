@@ -331,7 +331,9 @@ async def test_methods_follow_available_gateways(postgres_database, monkeypatch,
         gateway.assert_not_awaited()
 
 
-@pytest.mark.parametrize('channel', ['webhook', 'api', 'timeout', 'disputed'])
+@pytest.mark.parametrize(
+    'channel', ['webhook', 'api', 'timeout', 'disputed', 'trial_conversion', 'telegram_error', 'muted']
+)
 async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway, channel):
     from app.database.models import PlategaPayment
     from app.handlers.rage.payment import latest_payment_action, payment_status
@@ -348,6 +350,11 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
     monkeypatch.setattr(PlategaService, 'create_payment', create)
     async with checkout(postgres_database, monkeypatch) as c:
         enable_platega(monkeypatch)
+        monkeypatch.setattr(settings, 'ENABLE_NOTIFICATIONS', channel == 'webhook')
+        monkeypatch.setattr(settings, 'RAGE_PAYMENT_RECEIPTS_ENABLED', channel != 'muted')
+        if channel == 'trial_conversion':
+            c.sub.status = 'trial'
+            c.sub.is_trial = True
         await ensure_payment_method_configs(c.db)
         inviter = User(id=2, telegram_id=102, balance_kopeks=0, referral_commission_percent=50)
         c.db.add(inviter)
@@ -378,6 +385,9 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
             id=external, amount=300, currency='RUB', paymentMethod=code, status='CONFIRMED', payload=payment.payload
         )
         processor = PlategaPaymentMixin()
+        processor.bot = AsyncMock()
+        if channel == 'telegram_error':
+            processor.bot.send_message.side_effect = TimeoutError()
         processor.platega_service = PlategaService()
 
         async def webhook(db, data):
@@ -401,6 +411,7 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
             assert await webhook(c.db, callback)
             await c.db.refresh(payment)
             assert payment.status == 'review' and payment.is_paid and not payment.transaction_id
+            processor.bot.send_message.assert_not_awaited()
             assert not list(await c.db.scalars(select(Transaction)))
             assert c.end == await c.db.scalar(select(Subscription.end_date).where(Subscription.id == 10))
             return
@@ -422,7 +433,20 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
         await c.db.refresh(c.sub)
         await c.db.refresh(inviter)
         await c.db.refresh(payment)
-        assert c.user.balance_kopeks == 123 and c.sub.end_date == c.end + timedelta(days=30)
+        if channel == 'muted':
+            processor.bot.send_message.assert_not_awaited()
+        else:
+            processor.bot.send_message.assert_awaited_once()
+            confirmation = processor.bot.send_message.await_args.kwargs
+            assert (
+                confirmation['chat_id'] == 101 and '300 ₽' in confirmation['text'] and '30 дн.' in confirmation['text']
+            )
+            assert confirmation['reply_markup'].inline_keyboard[-1][0].callback_data == status_key
+        assert c.user.balance_kopeks == 123
+        if channel == 'trial_conversion':
+            assert not c.sub.is_trial and c.sub.status == 'active'
+        else:
+            assert c.sub.end_date == c.end + timedelta(days=30)
         txn = await c.db.get(Transaction, payment.transaction_id)
         assert (txn.type, txn.payment_method, txn.amount_kopeks, txn.external_id) == (
             'subscription_payment',
@@ -458,6 +482,8 @@ async def test_device_addon_checkout(postgres_database, monkeypatch, gateway, fl
         for key, value in {
             'PLATEGA_ACTIVE_METHODS': '2,13',
             'RAGE_CHAT_NAVIGATION': True,
+            'ENABLE_NOTIFICATIONS': False,
+            'RAGE_PAYMENT_RECEIPTS_ENABLED': True,
             'REMNAWAVE_READ_ONLY': False,
             'FREEKASSA_ENABLED': False,
         }.items():
@@ -536,6 +562,7 @@ async def test_device_addon_checkout(postgres_database, monkeypatch, gateway, fl
             c.sub.end_date += timedelta(days=1)
         await c.db.commit()
         processor = PlategaPaymentMixin()
+        processor.bot = AsyncMock()
         processor.platega_service = PlategaService()
 
         async def webhook(db):
@@ -564,6 +591,14 @@ async def test_device_addon_checkout(postgres_database, monkeypatch, gateway, fl
         await c.db.refresh(c.sub)
         await c.db.refresh(payment)
         assert c.user.balance_kopeks == 25 and c.sub.remnawave_short_uuid == 'test-code' and c.sub.tariff_id == 1
+        if flow == 'offline':
+            # Manual reconciliation already returned confirmation on the status screen.
+            processor.bot.send_message.assert_not_awaited()
+        else:
+            processor.bot.send_message.assert_awaited_once()
+            confirmation = processor.bot.send_message.await_args.kwargs
+            assert confirmation['chat_id'] == 101 and '120 ₽' in confirmation['text']
+            assert ('требует сверки' if flow == 'changed_term' else 'с 3 до 4') in confirmation['text']
         if flow == 'changed_term':
             assert c.sub.device_limit == 3 and c.sub.end_date == c.end + timedelta(days=1)
             assert payment.status == 'review' and payment.is_paid and not payment.transaction_id

@@ -1242,6 +1242,7 @@ class Settings(BaseSettings):
 
     RAGE_CHAT_NAVIGATION: bool = False
     RAGE_CUSTOM_EMOJI_ENABLED: bool = False
+    RAGE_PAYMENT_RECEIPTS_ENABLED: bool | None = None
     RAGE_CLIENT_IMPORT_ENABLED: bool = False
     RAGE_DELIVERY_PROXY_TOKEN: str = ''
     RAGE_SUBSCRIPTION_ORIGIN: str = 'https://sub.vpnrage.ru'
