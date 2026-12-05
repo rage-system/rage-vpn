@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import text
 
 from app.services.panel_sync.expiry import approved_panel_end
+from app.services.rage_device_names import remember
 
 
 CODE = re.compile(r'[A-Za-z0-9_-]{1,128}')
@@ -106,7 +107,7 @@ async def lookup(db, code):
     return native
 
 
-async def resolve_delivery(db, api, code, hwid):
+async def resolve_delivery(db, api, code, hwid, metadata=None):
     if not CODE.fullmatch(code):
         raise Unavailable
     seat = device_key(hwid)
@@ -185,6 +186,7 @@ async def resolve_delivery(db, api, code, hwid):
                 {'s': sid, 'keys': list(known)},
             )
         if seat in known:
+            await remember(db, sid, seat, metadata)
             return canonical
         pending = set(
             (
@@ -210,13 +212,15 @@ async def resolve_delivery(db, api, code, hwid):
         if seat not in verified:
             if current['device_limit'] and len(verified) >= current['device_limit']:
                 raise LimitReached
+            fields = {k: v for k, v in (metadata or {}).items() if k in ('deviceModel', 'platform') and v}
             data = (
                 await api._make_request(
-                    'POST', '/api/hwid/devices', data={'userId': owner, 'hwid': seat}, retry_transient=False
+                    'POST', '/api/hwid/devices', data={'userId': owner, 'hwid': seat, **fields}, retry_transient=False
                 )
             )['response']
             if seat not in native_devices(data, owner):
                 raise Unavailable
+        await remember(db, sid, seat, metadata)
         await db.execute(
             text('DELETE FROM rage_delivery.pending_devices WHERE subscription_id=:s AND hwid=:key'),
             {'s': sid, 'key': seat},

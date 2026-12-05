@@ -1,9 +1,13 @@
 """Manage HWIDs on the caller's current panel account; legacy profile IDs are never accepted."""
 
+from collections import Counter
 from hashlib import sha256
 from html import escape
 from secrets import token_hex
 
+from app.database.crud.user_device_alias import get_aliases_for_user
+from app.services.rage_delivery import NATIVE_HWID, Unavailable, device_key as delivery_key
+from app.services.rage_device_names import display_name, observed_names, short_code
 from app.services.remnawave_service import RemnaWaveService
 from app.utils.fsm_selection import mutate_fsm_if_current
 
@@ -15,11 +19,7 @@ def device_key(sub, item):
     return sha256(identity.encode()).hexdigest()[:24]
 
 
-def label(item):
-    return ' · '.join(str(item[k])[:40] for k in ('platform', 'deviceModel') if item.get(k)) or 'Устройство'
-
-
-async def device_screen(action, user, state):
+async def device_screen(action, user, state, db):
     sub = user.subscription
     if not sub or not sub.remnawave_id:
         return Screen('Для этой подписки пока нет привязки к панели.', [[support()], back()])
@@ -28,6 +28,24 @@ async def device_screen(action, user, state):
             response = await api.get_user_devices(sub.remnawave_id)
             items = response['devices']
             count = response['total']
+            aliases = await get_aliases_for_user(db, user.id) if items else {}
+            observed = await observed_names(db, sub.id) if items else {}
+
+            def base_name(item):
+                hwid = item.get('hwid') or ''
+                try:
+                    key = hwid if NATIVE_HWID.fullmatch(hwid) else delivery_key(hwid)
+                except Unavailable:
+                    key = None
+                return display_name(item, aliases.get(hwid), observed.get(key))
+
+            names = {item.get('hwid'): base_name(item) for item in items}
+            counts = Counter(names.values())
+
+            def label(item):
+                name = names[item.get('hwid')]
+                return f'{name} · {short_code(item)}' if counts[name] > 1 else name
+
             if action.startswith(('rage:hwid:', 'rage:forget:')):
                 if not active_link(sub):
                     return stale()

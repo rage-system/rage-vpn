@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.database.models import ServerSquad, Subscription, Tariff, User
 from app.services.rage_delivery import LimitReached, Unavailable, code_hash, device_key, resolve_delivery
+from app.services.rage_device_names import header_metadata, observed_names
 from app.utils.subscription_utils import get_display_subscription_link
 from scripts.rage_migration.enrol_delivery import enrol
 from scripts.rage_migration.plan import Conflict
@@ -24,6 +25,7 @@ class Panel:
         self.people = {}
         self.devices = {}
         self.posts = 0
+        self.last_post = {}
         self.fail_after_write = False
 
     async def get_user_by_id(self, pid, *, enrich_happ_links):
@@ -44,6 +46,7 @@ class Panel:
             return {'response': {'hwidSettings': {'enabled': False}}}
         if method == 'POST':
             assert path == '/api/hwid/devices' and not retry_transient
+            self.last_post = data
             pid = data['userId']
             self.devices[pid].add(data['hwid'])
             self.posts += 1
@@ -142,9 +145,9 @@ async def test_personal_delivery(postgres_database):
             async with maker() as db:
                 return await enrol(db, panel, sid, sha)
 
-        async def ask(code, hwid=None):
+        async def ask(code, hwid=None, headers=None):
             async with maker() as db:
-                return await resolve_delivery(db, panel, code, hwid)
+                return await resolve_delivery(db, panel, code, hwid, header_metadata(headers or {}))
 
         try:
             panel.devices[11].add(device_key('old'))
@@ -185,6 +188,14 @@ async def test_personal_delivery(postgres_database):
             assert await ask('key11') == await ask('key12') == 'key10'
             assert await ask('key21') == 'key20'
             assert await ask('key12', 'old') == 'key10'
+            assert await ask('key11', 'old', {'x-device-model': 'Pixel 9', 'x-device-os': 'Android'}) == 'key10'
+            assert await ask('key12', 'old', {'user-agent': 'Happ/3'}) == 'key10'
+            async with maker() as db:
+                names = await observed_names(db, ids[0])
+                old = names[device_key('old')]
+                assert (old.model, old.platform, old.client) == ('Pixel 9', 'Android', 'Happ')
+                assert await observed_names(db, ids[1]) == {}
+            assert panel.posts == 0
             race = await asyncio.gather(ask('key11', 'second'), ask('key12', 'third'), return_exceptions=True)
             assert race.count('key10') == 1 and sum(isinstance(x, LimitReached) for x in race) == 1
             assert await ask('key11') == 'key10'
@@ -192,7 +203,8 @@ async def test_personal_delivery(postgres_database):
             # A different owner has a separate pool; a lost POST acknowledgement is retryable.
             panel.fail_after_write = True
             with pytest.raises(TimeoutError):
-                await ask('key21', 'second')
+                await ask('key21', 'second', {'x-device-model': 'Test mobile'})
+            assert panel.last_post['deviceModel'] == 'Test mobile'
             assert await ask('key20', 'second') == 'key20' and panel.posts == 2
             with pytest.raises(Unavailable):
                 await ask('unknown')
@@ -230,6 +242,10 @@ async def test_personal_delivery(postgres_database):
             for key in ('key10', 'key11', 'key12'):
                 with pytest.raises(Unavailable):
                     await ask(key)
+            # Optional name storage can be installed after the authorization service.
+            async with maker() as db, db.begin():
+                await db.execute(text('DROP TABLE rage_delivery.device_names'))
+            assert await ask('key20', 'second', {'x-device-model': 'Test mobile'}) == 'key20'
         finally:
             async with engine.begin() as conn:
                 await conn.execute(text("DELETE FROM rage_import.facts WHERE source_key LIKE 'example%'"))

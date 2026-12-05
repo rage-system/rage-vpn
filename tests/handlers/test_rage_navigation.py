@@ -305,15 +305,32 @@ async def test_device_confirmation_survives_reorder_and_rejects_replay(state, mo
         yield api
 
     monkeypatch.setattr(devices, 'RemnaWaveService', lambda: SimpleNamespace(get_api_client=client))
-    selected = actions(await devices.device_screen('acct:remove', user, state))[0][0]
+    monkeypatch.setattr(devices, 'get_aliases_for_user', AsyncMock(return_value={}))
+    monkeypatch.setattr(devices, 'observed_names', AsyncMock(return_value={}))
+    items[0]['deviceModel'] = None
+    observed = SimpleNamespace(model='Pixel <9>', platform='Android', client='Happ')
+    monkeypatch.setattr(
+        devices, 'observed_names', AsyncMock(return_value={devices.delivery_key('synthetic-1'): observed})
+    )
+    screen = await devices.device_screen('devices', user, state, None)
+    assert 'Pixel &lt;9&gt; · Android' in screen.text and 'Second' in screen.text
+    menu = await devices.device_screen('acct:remove', user, state, None)
+    assert menu.rows[0][0].text == 'Pixel <9> · Android'
+    selected = actions(menu)[0][0]
     assert 'synthetic' not in selected
-    confirm = actions(await devices.device_screen(selected, user, state))[0][0]
+    prompt = await devices.device_screen(selected, user, state, None)
+    assert 'Pixel &lt;9&gt; · Android' in prompt.text
+    confirm = actions(prompt)[0][0]
+    items[1].update(deviceModel='Pixel <9>', platform='Android')
+    twins = await devices.device_screen('acct:remove', user, state, None)
+    titles = [row[0].text for row in twins.rows[:2]]
+    assert len(set(titles)) == 2 and all(t.startswith('Pixel <9> · Android · ') for t in titles)
     items.reverse()
-    assert 'удалено' in (await devices.device_screen(confirm, user, state)).text
-    assert 'устарела' in (await devices.device_screen(confirm, user, state)).text
+    assert 'удалено' in (await devices.device_screen(confirm, user, state, None)).text
+    assert 'устарела' in (await devices.device_screen(confirm, user, state, None)).text
     api.remove_device.assert_awaited_once_with(17, 'synthetic-1')
     api.get_user_devices.side_effect = RuntimeError()
-    screen = await devices.device_screen('devices', user, state)
+    screen = await devices.device_screen('devices', user, state, None)
     assert 'Обновите' in screen.text and ['devices'] in actions(screen)
 
 
@@ -735,3 +752,24 @@ async def test_old_device_topup_never_opens_tariff(cart, state, monkeypatch):
         assert display.await_args.args[2].inline_keyboard[0][0].callback_data == 'subscription_change_devices'
     else:
         assert 'устарела' in display.await_args.args[1]
+
+
+def test_device_names_with_partial_or_missing_metadata():
+    from app.services.rage_device_names import display_name, header_metadata
+
+    item = {'hwid': 'private-example', 'deviceModel': 'unknown', 'model': 'Tablet'}
+    assert display_name(item, 'Личный планшет', None) == 'Личный планшет'
+    assert display_name(item, '', None) == 'Tablet'
+    item.pop('model')
+    item['userAgent'] = 'Happ/3.0'
+    first = display_name(item, '', None)
+    assert first.startswith('Happ · ') and item['hwid'] not in first
+    item['hwid'] = 'different'
+    assert display_name(item, '', None) != first
+    item.pop('userAgent')
+    assert display_name(item, '', None).startswith('Модель неизвестна · ')
+    assert header_metadata({'x-device-model': ' \n Device ', 'user-agent': 'private-token'}) == {
+        'deviceModel': '',
+        'platform': '',
+        'client': '',
+    }

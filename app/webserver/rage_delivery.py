@@ -7,6 +7,7 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from app.config import settings
 from app.database.database import AsyncSessionLocal
 from app.services.rage_delivery import CODE, LimitReached, Unavailable, Unmanaged, resolve_delivery
+from app.services.rage_device_names import header_metadata
 from app.services.remnawave_service import RemnaWaveService
 
 
@@ -25,7 +26,7 @@ async def delivery(request: Request):
         return Response(status_code=404, headers=denied)
     try:
         async with AsyncSessionLocal() as db, RemnaWaveService().get_api_client() as api:
-            key = await resolve_delivery(db, api, code, request.headers.get('x-hwid'))
+            key = await resolve_delivery(db, api, code, request.headers.get('x-hwid'), header_metadata(request.headers))
     except LimitReached:
         return Response(status_code=403, headers={**denied, 'x-hwid-limit-reached': 'true'})
     except Unmanaged:

@@ -255,7 +255,7 @@ async def navigate(callback, db_user, db, state):
     elif action in {'devices', 'acct:remove', 'acct:buy'} or action.startswith(('rage:hwid:', 'rage:forget:')):
         if action == 'devices':
             await state.clear()
-        screen = await device_screen(action, db_user, state)
+        screen = await device_screen(action, db_user, state, db)
     elif action == 'rage:notifications' or action.startswith('rage:pref:'):
         screen = await preferences(action, db_user, db)
     elif action.startswith('rage:payment:'):

@@ -22,6 +22,15 @@ CREATE TABLE IF NOT EXISTS rage_delivery.pending_devices (
     hwid text NOT NULL CHECK (hwid ~ '^RG1=[0-9a-f]{60}$'),
     PRIMARY KEY (subscription_id, hwid)
 );
+-- Optional names reported on authorized refreshes. The panel remains the device registry.
+CREATE TABLE IF NOT EXISTS rage_delivery.device_names (
+    subscription_id integer NOT NULL REFERENCES public.subscriptions(id) ON DELETE CASCADE,
+    hwid text NOT NULL,
+    model varchar(48),
+    platform varchar(48),
+    client varchar(48),
+    PRIMARY KEY (subscription_id, hwid)
+);
 CREATE TABLE IF NOT EXISTS rage_delivery.reviewed_payment (
     order_hash text PRIMARY KEY, user_id integer NOT NULL UNIQUE REFERENCES public.users(id),
     subscription_id integer NOT NULL UNIQUE REFERENCES public.subscriptions(id),

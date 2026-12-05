@@ -17,7 +17,8 @@ async def test_origin_enforces_proxy_auth_and_preserves_provider_outcomes(monkey
     async def session():
         yield None
 
-    async def resolve(db, api, key, hwid):
+    async def resolve(db, api, key, hwid, metadata):
+        assert metadata == {'deviceModel': 'Pixel 9', 'platform': 'Android', 'client': 'Happ'}
         assert hwid == 'phone'
         if key == 'other':
             raise origin.Unmanaged
@@ -41,6 +42,7 @@ async def test_origin_enforces_proxy_auth_and_preserves_provider_outcomes(monkey
         path = '/internal/rage/delivery'
         assert (await client.get(path)).status_code == 403
         headers = {'X-Rage-Auth': secret, 'X-Rage-Code': code, 'X-Hwid': 'phone', 'X-Rage-Passthrough': '1'}
+        headers.update({'X-Device-Model': 'Pixel 9', 'X-Device-OS': 'Android', 'User-Agent': 'Happ/3'})
         res = await client.get(path, headers=headers)
         assert res.status_code == expected and res.headers.get('X-Rage-Managed') == managed
         assert 'no-store' in res.headers['Cache-Control']
