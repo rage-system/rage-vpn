@@ -1,11 +1,15 @@
 """Temporarily store authenticated callbacks while switching the single Platega consumer."""
 
 import argparse
+import fcntl
 import hashlib
 import hmac
 import json
 import os
 import sqlite3
+import threading
+import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -74,15 +78,21 @@ def replay(target):
         or address.path != '/platega-webhook'
     ):
         raise ValueError('replay requires the internal Platega handler')
-    with connect() as db:
-        while True:
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT seq,merchant,body FROM events WHERE delivered=0 ORDER BY seq LIMIT 1').fetchone()
-            if row is None:
-                return
+    # Serialize drainers, but do not hold a SQLite writer lock during the HTTP call.
+    with open(os.environ['PLATEGA_CUTOVER_DB'] + '.lock', 'a') as lock, connect() as db:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        last = 0
+        high_water = db.execute('SELECT coalesce(max(seq),0) FROM events').fetchone()[0]
+        rejected = False
+        while row := db.execute(
+            'SELECT seq,merchant,body FROM events WHERE delivered=0 AND seq>? AND seq<=? ORDER BY seq LIMIT 1',
+            (last, high_water),
+        ).fetchone():
             seq, merchant, body = row
+            last = seq
             if merchant != os.environ['PLATEGA_MERCHANT_ID']:
-                raise ValueError('merchant changed')
+                rejected = True
+                continue
             req = urllib.request.Request(
                 target,
                 data=body,
@@ -92,25 +102,51 @@ def replay(target):
                     'X-Secret': os.environ['PLATEGA_SECRET'],
                 },
             )
-            # A crash between upstream success and this commit causes a normal idempotent redelivery.
-            with urllib.request.urlopen(req, timeout=20) as res:
-                if res.status != 200 or json.load(res).get('status') != 'ok':
-                    raise RuntimeError('upstream did not acknowledge the event')
-            db.execute('UPDATE events SET delivered=1 WHERE seq=?', (seq,))
+            # A crash after acknowledgment is safe: the payment handler is idempotent.
+            try:
+                with urllib.request.urlopen(req, timeout=20) as res:
+                    if res.status != 200 or json.load(res).get('status') != 'ok':
+                        raise RuntimeError('upstream did not acknowledge the event')
+            except urllib.error.HTTPError as error:
+                if error.code not in (400, 404, 422):
+                    raise
+                # Preserve unrecognized orders for review without blocking later receipts.
+                rejected = True
+                continue
+            db.execute('UPDATE events SET delivered=1,body=? WHERE seq=?', (b'{}', seq))
             db.commit()
+        if rejected:
+            raise RuntimeError('unacknowledged events remain in the inbox')
+
+
+def replay_forever(target):
+    failed = False
+    while True:
+        try:
+            replay(target)
+            if failed:
+                print('Platega inbox recovered', flush=True)
+            failed = False
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as error:
+            if not failed:
+                print(f'Platega inbox replay deferred ({type(error).__name__})', flush=True)
+            failed = True
+        time.sleep(5)
 
 
 if __name__ == '__main__':
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['capture', 'status', 'replay'])
+    parser.add_argument('action', choices=['capture', 'status', 'replay', 'serve'])
     parser.add_argument('--target', default='http://127.0.0.1:18081/platega-webhook')
     args = parser.parse_args()
     if not os.environ.get('PLATEGA_MERCHANT_ID') or not os.environ.get('PLATEGA_SECRET'):
         raise SystemExit('missing provider credentials')
-    if args.action == 'capture':
+    if args.action in ('capture', 'serve'):
         with connect():
             pass
+        if args.action == 'serve':
+            threading.Thread(target=replay_forever, args=(args.target,), daemon=True).start()
         ThreadingHTTPServer(('127.0.0.1', 18101), Receiver).serve_forever()
     elif args.action == 'replay':
         replay(args.target)

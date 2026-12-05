@@ -1,0 +1,4 @@
+FROM python:3.14-slim
+WORKDIR /inbox
+COPY platega_cutover.py .
+CMD ["python", "platega_cutover.py", "serve"]

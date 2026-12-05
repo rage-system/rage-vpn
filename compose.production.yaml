@@ -1,0 +1,87 @@
+# Select this file with COMPOSE_FILE=compose.production.yaml in the private server .env.
+name: rage-production
+services:
+  bot:
+    container_name: rage-production-bot
+    build: .
+    pull_policy: build
+    restart: unless-stopped
+    stop_grace_period: 60s
+    env_file:
+      - path: .env
+        format: raw
+    environment:
+      # Only delivery serves the private origin authorization endpoint.
+      RAGE_DELIVERY_PROXY_TOKEN: ''
+    depends_on:
+      payment-inbox:
+        condition: service_healthy
+    ports:
+      - 127.0.0.1:18081:8080
+    networks: [default, data]
+    volumes:
+      - bot_data:/app/data
+      - bot_logs:/app/logs
+      - bot_uploads:/app/uploads
+
+  delivery:
+    container_name: rage-delivery
+    build: .
+    pull_policy: build
+    restart: unless-stopped
+    entrypoint: [uvicorn]
+    command: [app.webserver.rage_delivery:create_origin_app, --factory, --host, 0.0.0.0, --port, '8000', --no-access-log, --lifespan, 'off']
+    environment:
+      BOT_TOKEN: origin-only
+      DATABASE_MODE: postgresql
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:?missing database name}
+      POSTGRES_USER: ${POSTGRES_USER:?missing database user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing database password}
+      REMNAWAVE_API_URL: ${REMNAWAVE_API_URL:?missing panel URL}
+      REMNAWAVE_API_KEY: ${REMNAWAVE_API_KEY:?missing panel key}
+      REMNAWAVE_API_STAGE_KEY: ${REMNAWAVE_API_STAGE_KEY:-}
+      REMNAWAVE_READ_ONLY: ${REMNAWAVE_READ_ONLY:?missing panel write policy}
+      REMNAWAVE_AUTO_SYNC_ENABLED: 'false'
+      RAGE_DELIVERY_PROXY_TOKEN: ${RAGE_DELIVERY_PROXY_TOKEN:?missing origin credential}
+    ports:
+      - 127.0.0.1:18095:8000
+    networks: [default, data]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1',8000,timeout=4); c.request('GET','/internal/rage/delivery'); exit(c.getresponse().status!=403)"]
+      interval: 15s
+      timeout: 6s
+      retries: 3
+      start_period: 15s
+
+  payment-inbox:
+    build:
+      context: scripts/rage_migration
+      dockerfile: Dockerfile.inbox
+    pull_policy: build
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PLATEGA_MERCHANT_ID: ${PLATEGA_MERCHANT_ID:?missing merchant}
+      PLATEGA_SECRET: ${PLATEGA_SECRET:?missing merchant secret}
+      PLATEGA_CUTOVER_DB: /spool/events.db
+    volumes:
+      - platega_spool:/spool
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18101/platega-webhook',timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+      start_period: 5s
+
+networks:
+  data:
+    external: true
+    name: rage-prod-data
+
+volumes:
+  bot_data: {external: true, name: rage_prod_bot_data}
+  bot_logs: {external: true, name: rage_prod_bot_logs}
+  bot_uploads: {external: true, name: rage_prod_bot_uploads}
+  platega_spool: {}
