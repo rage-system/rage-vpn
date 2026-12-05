@@ -10,6 +10,7 @@ import tempfile
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -74,6 +75,8 @@ async def write_and_verify(conn, plan, plan_id, already, apply, tables):
                 'CREATE TABLE rage_import.run (plan_hash text PRIMARY KEY, runtime_released boolean NOT NULL DEFAULT false)'
             )
         )
+        if plan.stats.get('review.undelivered_order'):
+            await conn.execute(text('ALTER TABLE rage_import.run ADD CHECK (NOT runtime_released)'))
         await conn.execute(
             text('CREATE TABLE rage_import.table_checks (name text PRIMARY KEY, checksum text NOT NULL)')
         )
@@ -172,7 +175,9 @@ async def migrate(args):
             == 'b0fb671fed933815cb7cb3af6b67483ba15b19f80a5e72b988606cea71446ec5',
             'panel source schema differs from audited schema',
         )
-        plan = await build(rage, panel, args.at.astimezone(UTC), args.payment_zone, args.panel_precision)
+        plan = await build(
+            rage, panel, args.at.astimezone(UTC), args.payment_zone, args.panel_precision, args.closed_review_order
+        )
         plan_id = digest(
             [
                 manifest['sha256'],
@@ -269,6 +274,12 @@ def main():
         help='confirmed provider timezone for unqualified dates',
     )
     parser.add_argument('--panel-precision', choices=('review', 'ceil-ms'), default='ceil-ms')
+    parser.add_argument(
+        '--closed-review-order',
+        type=UUID,
+        metavar='ORDER_UUID',
+        help='preserve one approved undelivered paid order for manual review and permanently fence this test copy',
+    )
     parser.add_argument('--apply', metavar='PLAN_SHA256')
     args = parser.parse_args()
     if Path('.env').exists():

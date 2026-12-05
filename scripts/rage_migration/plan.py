@@ -61,7 +61,30 @@ def read_configuration():
     )
 
 
-async def build(rage, panel, at, payment_zone, panel_precision):
+async def reviewed_order(rage, order_id):
+    """Read the paid order approved for manual fulfilment on a closed test copy."""
+    rows = await rage.fetch(
+        """SELECT o.id order_id,o.user_id,o.plan_id,o.provider,o.amount_minor,o.currency,o.duration_days,
+                  b.devices,b.paid_at,p.event_id,p.processed_at,e.status,e.expires_at
+           FROM orders o JOIN billing_orders b ON b.order_id=o.id AND b.user_id=o.user_id
+           JOIN payment_events p ON p.order_id=o.id AND p.provider=o.provider
+           JOIN effective_entitlements e ON e.user_id=o.user_id AND e.plan_id=o.plan_id
+           WHERE o.id=$1 AND o.provider='freekassa' AND o.status='paid' AND o.amount_minor>0 AND o.currency='RUB'
+             AND b.kind='subscription' AND b.days=o.duration_days AND e.status='active'
+             AND e.expires_at=b.paid_at+o.duration_days*interval '1 day'
+             AND NOT EXISTS (SELECT FROM orders other WHERE other.user_id=o.user_id AND other.status='paid'
+                             AND other.id<>o.id)
+             AND EXISTS (SELECT FROM remna_access_events a WHERE a.user_id=o.user_id AND a.state='pending'
+                         AND a.completed_at IS NULL)
+             AND NOT EXISTS (SELECT FROM business_source.payment_evidence h
+                             WHERE h.provider=o.provider AND h.provider_order_id=p.event_id)""",
+        order_id,
+    )
+    require(len(rows) == 1, 'review order lacks unique settled payment and matching undelivered entitlement')
+    return dict(rows[0])
+
+
+async def build(rage, panel, at, payment_zone, panel_precision, review_order_id=None):
     plan = Plan(at)
     await validate_sources(rage)
     fee = await rage.fetchval('SELECT commission_percent FROM payment_settings WHERE id')
@@ -97,6 +120,7 @@ async def build(rage, panel, at, payment_zone, panel_precision):
         )
     squads = {s['squad_uuid']: s['id'] for s in plan.tables['server_squads']}
     tariff_ids = await tariffs(plan, rage, squads)
+    review = await reviewed_order(rage, review_order_id) if review_order_id else None
     owners = set()
     for person in people:
         pid = person['limit_remna_user_id']
@@ -160,6 +184,23 @@ async def build(rage, panel, at, payment_zone, panel_precision):
             },
         )
         require(not person['inviter_id'] or user['referred_by_id'], 'unresolved inviter')
+        if review:
+            under_review = person['id'] == review['user_id']
+            user['restriction_subscription'] = under_review
+            if under_review:
+                require(
+                    pid is None
+                    and person['native_id'] is None
+                    and person['paid']
+                    and not person['trial']
+                    and person['plan_id'] == review['plan_id']
+                    and person['expires_at'] == review['expires_at']
+                    and not any(p['telegram_id'] == person['telegram_id'] for p in panel_rows.values()),
+                    'review order already linked or entitlement changed',
+                )
+                plan.fact('review.undelivered_order', review_order_id, review | {'target_user': user['id']})
+                plan.stats['review.undelivered_order'] += 1
+                continue
         require(not person['plan_id'] or owner, 'entitlement without panel owner')
         if not owner:
             require(not person['expires_at'] or person['expires_at'] <= at, 'live entitlement without panel owner')
@@ -184,6 +225,7 @@ async def build(rage, panel, at, payment_zone, panel_precision):
         all(p['id'] in owners for p in panel_rows.values() if p['telegram_id'] is not None),
         'panel Telegram account without owner mapping',
     )
+    require(not review or plan.stats['review.undelivered_order'] == 1, 'missing approved review user')
     plan.stats['panel_accounts'] = len(panel_rows)
     plan.stats['trial_history_users'] = sum(p['trial'] for p in people)
     plan.stats['referral_edges'] = sum(p['inviter_id'] is not None for p in people)
