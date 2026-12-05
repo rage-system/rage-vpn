@@ -262,3 +262,28 @@ async def test_invalid_identity_never_reaches_transport(monkeypatch, email, recu
         else:
             await service.create_payment(payer=payer, amount=100, currency='RUB', payment_method=2)
     transport.assert_not_awaited()
+
+
+@pytest.mark.parametrize('failed_to_connect', [True, False])
+async def test_one_shot_create_distinguishes_connection_failure_from_lost_response(monkeypatch, failed_to_connect):
+    from unittest.mock import MagicMock
+
+    import aiohttp
+
+    _configure_platega(monkeypatch)
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    monkeypatch.setattr(aiohttp, 'ClientSession', lambda **kwargs: session)
+    request = session.request.return_value
+    request.__aenter__.side_effect = (
+        aiohttp.ClientConnectorError(None, ConnectionResetError(104, 'test')) if failed_to_connect else TimeoutError()
+    )
+    service = PlategaService()
+    args = dict(payer=PAYER, payment_method=2, amount=18.45, currency='RUB', retry=False)
+    if failed_to_connect:
+        with pytest.raises(aiohttp.ClientConnectorError):
+            await service.create_payment(**args)
+    else:
+        assert await service.create_payment(**args) is None
+    session.request.assert_called_once()
+    assert session.request.call_args.kwargs['allow_redirects'] is False

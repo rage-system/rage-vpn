@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import aiohttp
 import structlog
 from sqlalchemy import select
 
@@ -75,6 +76,24 @@ async def create_invoice(db, order, user, code):
             payload=payment.payload,
             retry=False,
         )
+    except aiohttp.ClientConnectorError as error:
+        payment = await platega.get_platega_payment_by_id_for_update(db, payment.id)
+        if (
+            payment.status == 'PENDING'
+            and not payment.is_paid
+            and not payment.transaction_id
+            and not payment.platega_transaction_id
+            and not payment.redirect_url
+            and not payment.callback_payload
+        ):
+            payment.status = 'CREATE_NOT_SENT'
+            await db.commit()
+        logger.warning(
+            'Rage Platega connection failed before invoice submission',
+            payment_id=payment.id,
+            error_type=type(error).__name__,
+        )
+        return payment
     except Exception as error:
         logger.warning('Rage Platega invoice URL unavailable', payment_id=payment.id, error_type=type(error).__name__)
         return payment

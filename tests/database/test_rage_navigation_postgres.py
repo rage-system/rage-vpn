@@ -612,3 +612,37 @@ async def test_device_addon_checkout(postgres_database, monkeypatch, gateway, fl
             assert (
                 'Лимит устройств увеличен' in (await payment_status(f'rage:payment:pg:{payment_id}', c.user, c.db)).text
             )
+
+
+async def test_platega_can_requote_after_connection_failure(postgres_database, monkeypatch, gateway):
+    from aiohttp import ClientConnectorError
+
+    from app.database.models import PlategaPayment
+    from app.services.platega_service import PlategaService
+
+    create = AsyncMock(
+        side_effect=[
+            ClientConnectorError(None, ConnectionResetError(104, 'test')),
+            {'transactionId': 'synthetic-id', 'redirect': 'https://test.invalid/invoice'},
+        ]
+    )
+    monkeypatch.setattr(PlategaService, 'create_payment', create)
+    async with checkout(postgres_database, monkeypatch) as c:
+        enable_platega(monkeypatch)
+        await ensure_payment_method_configs(c.db)
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+        selection = 'rage:quote:1:30:3'
+        for attempt in range(2):
+            form = await rage.renewal(selection, tap(selection), c.user, c.db, state)
+            action = button_action(await methods(c, state, form), 'platega_2')
+            invoice = await rage.renewal(action, tap(action), c.user, c.db, state)
+            if attempt == 0:
+                assert 'Не удалось соединиться' in invoice.text
+                assert invoice.rows[0][0].callback_data == selection
+            else:
+                assert invoice.rows[0][0].url == 'https://test.invalid/invoice'
+        first, second = (await c.db.scalars(select(PlategaPayment).order_by(PlategaPayment.id))).all()
+        assert first.status == 'CREATE_NOT_SENT' and not first.platega_transaction_id
+        assert second.status == 'PENDING' and second.platega_transaction_id == 'synthetic-id'
+        assert not first.is_paid and not second.is_paid and not await c.db.scalar(select(Transaction.id))
+        assert create.await_count == 2

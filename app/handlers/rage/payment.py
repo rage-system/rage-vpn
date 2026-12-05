@@ -86,6 +86,15 @@ async def payment_status(action, user, db):
     rows = []
     if payment.status == 'review':
         status = f'Заказ №{payment.id} требует сверки. Обратитесь в поддержку.'
+    elif pg and payment.status == 'CREATE_NOT_SENT' and not payment.is_paid:
+        status = 'Не удалось соединиться с Platega для создания счёта. Можно выбрать способ оплаты ещё раз.'
+        order = payment.metadata_json['order']
+        target = (
+            'subscription_change_devices'
+            if order.get('kind') == 'add_devices'
+            else f'rage:quote:{order["tariff_id"]}:{order["period_days"]}:{order["device_limit"]}'
+        )
+        rows.append([button('Вернуться к заказу', target)])
     elif payment.status == 'paid_waiting':
         status = 'Оплата получена. Оформляем подписку.'
         rows.append([button('Проверить оплату', action)])

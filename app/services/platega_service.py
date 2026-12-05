@@ -113,7 +113,7 @@ class PlategaService:
         # работают только в v2 (#2934: v1 отдаёт 400 «No available card cascades»).
         endpoint = '/v2/transaction/process' if self.api_version == 'v2' else '/transaction/process'
         if not retry:
-            return await self._request('POST', endpoint, json_data=body, max_attempts=1)
+            return await self._request('POST', endpoint, json_data=body, one_shot_create=True)
         return await self._request('POST', endpoint, json_data=body)
 
     async def get_transaction(self, transaction_id: str) -> dict[str, Any] | None:
@@ -236,7 +236,7 @@ class PlategaService:
         json_data: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         return_status: bool = False,
-        max_attempts: int | None = None,
+        one_shot_create: bool = False,
     ) -> Any:
         """HTTP-запрос к Platega.
 
@@ -263,7 +263,7 @@ class PlategaService:
 
         last_error: BaseException | None = None
 
-        attempts = max_attempts or self._max_retries
+        attempts = 1 if one_shot_create else self._max_retries
         for attempt in range(1, attempts + 1):
             try:
                 async with (
@@ -274,6 +274,7 @@ class PlategaService:
                         json=json_data,
                         params=params,
                         headers=headers,
+                        allow_redirects=not one_shot_create,
                     ) as response,
                 ):
                     data, raw_text = await self._deserialize_response(response)
@@ -303,6 +304,9 @@ class PlategaService:
                     max_retries=attempts,
                 )
             except aiohttp.ClientError as error:
+                # With a single attempt and no redirects, a connector error precedes sending the POST.
+                if one_shot_create and isinstance(error, aiohttp.ClientConnectorError):
+                    raise
                 last_error = error
                 logger.warning(
                     'Platega client error, retrying',
