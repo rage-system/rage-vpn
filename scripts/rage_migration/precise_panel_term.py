@@ -26,7 +26,7 @@ async def reconcile(db, api, apply=False):
             FROM subscriptions s JOIN users u ON u.id=s.user_id JOIN rage_import.facts f
             ON f.kind='access' AND f.source_key=s.remnawave_id::text
             WHERE s.status IN ('active','trial') AND s.end_date>clock_timestamp() AND u.status='active'
-            AND (s.imported_panel_identity::jsonb @> '{"delivery":true,"sync":true,"review_expiry":true}'
+            AND (s.imported_panel_identity::jsonb @> '{"delivery": true, "sync": true, "review_expiry": true}'
                  OR s.imported_panel_identity::jsonb ? 'precise_local_end')
             FOR UPDATE OF s FOR SHARE OF u""")
                 )
