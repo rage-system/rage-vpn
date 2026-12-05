@@ -97,9 +97,38 @@ async def validate(rage, panel, target, at, payment_zone):
     require(
         all(p['id'] in covered for p in source_panel.values() if p['telegram_id'] is not None), 'missing subscription'
     )
+    # Verify both historic URL roles, including revoked devices. Recovery must never stand in for paid access.
+    source_devices = await rage.fetch("""
+        SELECT l.role,d.id::text device,u.telegram_id,l.remna_user_id,d.revoked_at
+        FROM devices d JOIN users u ON u.id=d.user_id JOIN (
+            SELECT 'panel.profile' role,device_id,remna_user_id FROM remna_profile_links
+            UNION ALL SELECT 'panel.recovery',device_id,remna_user_id FROM remna_recovery_links
+        ) l ON l.device_id=d.id
+    """)
+    expected = {
+        (
+            d['role'],
+            d['device'],
+            d['telegram_id'],
+            d['remna_user_id'],
+            source_panel[d['remna_user_id']]['short_uuid'],
+            d['revoked_at'],
+        )
+        for d in source_devices
+    }
+    mapped = await target.fetch("""
+        SELECT f.kind,f.source_key,u.telegram_id,(f.data::jsonb->>'remna_user_id')::bigint,
+               f.data::jsonb->>'short_uuid',(f.data::jsonb->>'revoked_at')::timestamptz
+        FROM rage_import.facts f JOIN users u ON u.id=(f.data::jsonb->>'target_user')::bigint
+        WHERE f.kind IN ('panel.profile','panel.recovery')
+    """)
+    require(
+        len(mapped) == len(source_devices) and set(map(tuple, mapped)) == expected, 'per-device personal code mismatch'
+    )
     return {
         'users': len(users),
         'payments': len(payments),
         'subscriptions': len(subscriptions),
         'vless_uuids': len(covered),
+        'device_profile_codes': len(mapped),
     }

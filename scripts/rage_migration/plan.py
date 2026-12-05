@@ -240,7 +240,7 @@ async def build(rage, panel, at, payment_zone, panel_precision, review_order_id=
         for p in people
     )
     await finances(plan, rage, ids, payment_zone)
-    claims = await historical_rights(plan, rage, ids)
+    claims = await historical_rights(plan, rage, ids, panel_rows)
     require(set(claims) <= set(panel_rows), 'profile or recovery missing in panel')
     plan.stats['archived.panel_without_owner_or_device'] = len(set(panel_rows) - set(claims))
     await promos(plan, rage, ids)
@@ -514,7 +514,28 @@ async def finances(plan, rage, ids, zone):
     )
 
 
-async def historical_rights(plan, rage, ids):
+def profile_evidence(binding, panel_user, target_user, seen_ids, owner_ids):
+    pid = binding['remna_user_id']
+    require(panel_user is not None and panel_user['id'] == pid, 'missing device profile in panel')
+    require(pid not in owner_ids and pid not in seen_ids, 'ambiguous device profile in panel')
+    require(
+        panel_user['telegram_id'] in (None, target_user['telegram_id']),
+        'different Telegram owner of device profile',
+    )
+    require(bool(re.fullmatch(r'[A-Za-z0-9_-]{1,128}', panel_user['short_uuid'] or '')), 'invalid device personal code')
+    seen_ids.add(pid)
+    return {
+        **dict(binding),
+        'target_user': target_user['id'],
+        'short_uuid': panel_user['short_uuid'],
+        'panel_status': panel_user['status'],
+        'panel_end': panel_user['expiry'],
+        'internal_squads': panel_user['squads'],
+        'hwid_device_limit': panel_user['hwid_device_limit'],
+    }
+
+
+async def historical_rights(plan, rage, ids, panel_rows):
     for alias in await rage.fetch("""SELECT invite_code,user_id FROM referral_accounts
         UNION SELECT invite_code,user_id FROM referral_invite_aliases ORDER BY 1,2"""):
         require(re.fullmatch(r'[A-Za-z0-9_-]{24}', alias['invite_code']), 'unknown invite format')
@@ -552,11 +573,17 @@ async def historical_rights(plan, rage, ids):
         'SELECT user_id,limit_remna_user_id FROM remna_accounts WHERE limit_remna_user_id IS NOT NULL'
     ):
         claims[owner['limit_remna_user_id']].add(ids[owner['user_id']])
+    owner_ids = set(claims)
+    device_ids = set()
+    target_users = {u['id']: u for u in plan.tables['users']}
     for p in await rage.fetch("""SELECT d.id,d.user_id,d.revoked_at,l.remna_user_id,'profile' role FROM devices d
             JOIN remna_profile_links l ON l.device_id=d.id UNION ALL SELECT d.id,d.user_id,d.revoked_at,
             l.remna_user_id,'recovery' FROM devices d JOIN remna_recovery_links l ON l.device_id=d.id ORDER BY 5,1"""):
-        claims[p['remna_user_id']].add(ids[p['user_id']])
-        plan.fact('panel.' + p['role'], p['id'], dict(p))
+        pid = p['remna_user_id']
+        uid = ids[p['user_id']]
+        data = profile_evidence(p, panel_rows.get(pid), target_users[uid], device_ids, owner_ids)
+        claims[pid].add(uid)
+        plan.fact('panel.' + p['role'], p['id'], data)
     for ident in await rage.fetch("""SELECT i.source_user_id,coalesce(l.current_user_id,i.source_user_id) owner,
             i.verified_panel_user_ids,i.chat_actor_confirmed,l.current_user_id IS NOT NULL explicit
             FROM business_source.identities i LEFT JOIN business_source.identity_links l USING(source_user_id)
