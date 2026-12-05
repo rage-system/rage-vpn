@@ -9,7 +9,7 @@ from urllib.parse import quote as _url_quote, urlparse
 from zoneinfo import ZoneInfo
 
 import structlog
-from pydantic import Field, field_validator
+from pydantic import Field, HttpUrl, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -1241,6 +1241,7 @@ class Settings(BaseSettings):
 
     RAGE_CHAT_NAVIGATION: bool = False
     RAGE_CLIENT_IMPORT_ENABLED: bool = False
+    RAGE_SUBSCRIPTION_ORIGIN: str = 'https://sub.vpnrage.ru'
     MAIN_MENU_MODE: str = 'default'  # 'default' | 'cabinet'
     # Rich-меню (Bot API 10.1): заголовки, таблица подписок, details-блоки, tg-time.
     # Требует telegram-bot-api с Bot API 10.1+; при недоступности бот сам откатывается
@@ -1667,6 +1668,21 @@ class Settings(BaseSettings):
     # Custom Telegram Bot API server URL (for regions where api.telegram.org is blocked)
     # Examples: Cloudflare Worker proxy, self-hosted telegram-bot-api (tdlib), nginx reverse proxy
     TELEGRAM_API_URL: str | None = None
+
+    @field_validator('RAGE_SUBSCRIPTION_ORIGIN')
+    @classmethod
+    def validate_rage_subscription_origin(cls, value: str) -> str:
+        origin = HttpUrl(value)
+        if (
+            origin.scheme != 'https'
+            or origin.username is not None
+            or origin.password is not None
+            or origin.path != '/'
+            or origin.query is not None
+            or origin.fragment is not None
+        ):
+            raise ValueError('Expected an HTTPS origin without credentials, path, query or fragment')
+        return str(origin).removesuffix('/')
 
     @field_validator('PROXY_URL', 'NALOGO_PROXY_URL', mode='before')
     @classmethod

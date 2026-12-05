@@ -77,7 +77,7 @@ def get_display_subscription_link(subscription: Subscription | None) -> str | No
         ):
             return None
         if identity is None:
-            return 'https://sub.vpnrage.ru/api/sub/' + code
+            return f'{settings.RAGE_SUBSCRIPTION_ORIGIN}/api/sub/{code}'
         if not isinstance(identity, dict):
             return None
     if isinstance(identity, dict):

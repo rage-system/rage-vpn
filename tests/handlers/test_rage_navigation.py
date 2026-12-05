@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import unquote, urlsplit
 
 import pytest
 from aiogram import Dispatcher
@@ -12,7 +13,7 @@ from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery
 
-from app.config import settings
+from app.config import Settings, settings
 from app.database.models import Subscription, Tariff, User
 from app.handlers import menu, promocode
 from app.handlers.rage import checkout, devices, navigation, screens
@@ -148,6 +149,38 @@ def test_platform_install_guide_and_back(platform, client):
     assert guide.rows[0][0].copy_text.text == 'https://sub.vpnrage.ru/api/sub/synthetic-key'
     assert actions(guide)[-1] == ['ob:apps:' + platform]
     assert 'отметили' in screens.connection(actions(guide)[1][0], sub).text
+
+
+@pytest.mark.parametrize(
+    'value',
+    ['http://example.test', 'https://user@example.test', 'https://example.test/path', 'https://example.test/?x=1'],
+)
+def test_subscription_origin_rejects_non_https_or_extra_url_parts(value):
+    with pytest.raises(ValueError):
+        Settings.validate_rage_subscription_origin(value)
+
+
+def test_new_trial_uses_stage_origin_for_copy_and_open(monkeypatch):
+    stage = 'https://sub-stage.vpnrage.ru'
+    monkeypatch.setattr(settings, 'RAGE_SUBSCRIPTION_ORIGIN', stage)
+    monkeypatch.setattr(settings, 'RAGE_CLIENT_IMPORT_ENABLED', True)
+    sub = account('trial')[0].subscription
+    sub.imported_panel_identity = None
+    guide = screens.connection('ob:guide:ios:happ', sub)
+    expected = f'{stage}/api/sub/synthetic-key'
+    assert guide.rows[1][0].copy_text.text == expected
+    assert expected in guide.text
+    target = urlsplit(guide.rows[0][0].url)
+    assert (target.scheme, target.netloc, target.path) == ('https', 'sub-stage.vpnrage.ru', '/open/happ')
+    assert unquote(target.fragment) == expected
+
+    sub.status = 'disabled'
+    assert screens.active_link(sub) is None
+
+
+def test_imported_subscription_keeps_verified_origin(monkeypatch):
+    monkeypatch.setattr(settings, 'RAGE_SUBSCRIPTION_ORIGIN', 'https://sub-stage.vpnrage.ru')
+    assert screens.active_link(account('active')[0].subscription) == 'https://sub.vpnrage.ru/api/sub/synthetic-key'
 
 
 @pytest.mark.parametrize('change', ['disabled', 'expired', 'limited', 'delivery', 'different', 'invalid', 'missing'])

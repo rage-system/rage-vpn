@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import escape
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 from zoneinfo import ZoneInfo
 
 from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
@@ -267,7 +267,7 @@ def connection(action, sub):
             [
                 InlineKeyboardButton(
                     text='Открыть в ' + CLIENTS[client],
-                    url=f'https://sub.vpnrage.ru/open/{client}#{quote(url, safe="")}',
+                    url=urljoin(url, f'/open/{client}#{quote(url, safe="")}'),
                 )
             ]
         )
