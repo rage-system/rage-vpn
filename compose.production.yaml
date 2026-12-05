@@ -8,8 +8,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 60s
     env_file:
-      - path: .env
-        format: raw
+      - .env
     environment:
       # Only delivery serves the private origin authorization endpoint.
       RAGE_DELIVERY_PROXY_TOKEN: ''

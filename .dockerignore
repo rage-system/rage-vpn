@@ -39,6 +39,7 @@ logs/
 Dockerfile*
 .dockerignore
 docker-compose*.yml
+compose.production.yaml
 
 # Build artifacts
 build/
