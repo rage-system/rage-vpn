@@ -1,5 +1,22 @@
 # Состояние миграции Rage VPN
 
+## Округление новых заказов, 5 декабря 2026 года
+
+В рабочей ветке после `46c4bba9` реализовано округление цены новых заказов Rage VPN вниз до рубля. В интеграционном тесте экран, счёт, проводка и уведомление совпали для покупки подписки, продления и докупки устройств. Проверены запрос к имитации Platega, повторная доставка webhook, снятие скидки после бесплатной активации и исполнение ранее выставленного дробного счёта по его исходной цене. [Правило расчёта](BUSINESS_LOGIC.md#итоговая-цена-заказа-в-боте-rage-vpn).
+
+На выделенном PostgreSQL 16 с синтетическими настройками, `TEST_DATABASE_URL` и `REQUIRE_POSTGRES_TESTS=1` прошли 357 тестов. Команда итогового прогона:
+
+```bash
+python -m pytest -q -p no:cacheprovider --disable-warnings \
+  tests/database/test_rage_navigation_postgres.py tests/handlers/test_rage_navigation.py \
+  tests/services/test_gift_purchase_service.py tests/services/test_tariff_purchase_devices.py \
+  tests/services/test_platega_service.py tests/test_pricing_engine.py tests/utils/test_pricing_utils.py \
+  tests/test_trial_activation_paid.py tests/handlers/test_daily_device_policy_pricing_entrypoints.py \
+  tests/test_free_tariff_instant_switch.py tests/services/test_menu_layout_localization.py
+```
+
+Изменение ожидает публикации и развёртывания. Поведение платёжной формы действующего магазина на новом целом счёте предстоит проверить после обновления. Подтверждённый ранее платёж по заказу №9 остаётся на отдельной сверке.
+
 ## Основной бот в production, 5 декабря 2026 года
 
 Работает `@Ragevpnprobot` с двумя зарегистрированными администраторами с ролью Superadmin. Тестовый webhook снят, прежние ручные экземпляры остановлены и их автозапуск выключен. Проверенная конфигурация Compose — `3c465d62`. Единственный рабочий файл настроек — `/srv/rage-stage/repo/.env`, режим 0600. Путь `/srv/rage-stage/app/.env` ссылается на него. Прежний `cutover/runtime.env` оставлен снимком для разбора старой конфигурации.

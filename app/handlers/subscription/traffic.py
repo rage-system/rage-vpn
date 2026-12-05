@@ -29,6 +29,7 @@ from app.states import SubscriptionStates
 from app.utils.legacy_subscription import is_legacy_subscription
 from app.utils.pricing_utils import (
     calculate_prorated_price,
+    rage_order_total,
 )
 from app.utils.subscription_time import local_days_until
 
@@ -239,12 +240,12 @@ def _calculate_traffic_reset_price(subscription) -> int:
 
     if mode == 'period':
         # Старое поведение: фиксированная цена = стоимость периода
-        return base_price
+        return rage_order_total(base_price)
 
     if mode == 'traffic':
         # Цена = стоимость текущего пакета трафика
         traffic_price = settings.get_traffic_price(subscription.traffic_limit_gb)
-        return max(traffic_price, base_price)
+        return rage_order_total(max(traffic_price, base_price))
 
     if mode == 'traffic_with_purchased':
         # Цена = стоимость базового трафика + докупленного
@@ -259,10 +260,10 @@ def _calculate_traffic_reset_price(subscription) -> int:
         purchased_traffic_price = settings.get_traffic_price(purchased_gb) if purchased_gb > 0 else 0
 
         total_price = base_traffic_price + purchased_traffic_price
-        return max(total_price, base_price)
+        return rage_order_total(max(total_price, base_price))
 
     # Fallback на базовую цену
-    return base_price
+    return rage_order_total(base_price)
 
 
 async def handle_reset_traffic(
@@ -803,6 +804,7 @@ async def add_traffic(callback: types.CallbackQuery, db_user: User, db: AsyncSes
     else:
         price = discounted_per_month
 
+    price = rage_order_total(price)
     total_discount_value = int(discount_per_month * charged_days / 30)
 
     if price > 0 and db_user.balance_kopeks < price:
@@ -1113,7 +1115,7 @@ async def confirm_switch_traffic(
 
     if price_difference_per_month > 0:
         total_price_difference = int(price_difference_per_month * days_remaining / 30)
-        total_price_difference = max(100, total_price_difference)
+        total_price_difference = rage_order_total(max(100, total_price_difference))
 
         if total_price_difference > 0 and db_user.balance_kopeks < total_price_difference:
             missing_kopeks = total_price_difference - db_user.balance_kopeks
@@ -1223,7 +1225,7 @@ async def execute_switch_traffic(
     price_diff_per_month = discounted_new - discounted_old
     if price_diff_per_month > 0:
         price_difference = int(price_diff_per_month * days_remaining / 30)
-        price_difference = max(100, price_difference)
+        price_difference = rage_order_total(max(100, price_difference))
     else:
         price_difference = 0
 

@@ -26,6 +26,7 @@ from app.database.models import (
 )
 from app.services.guest_purchase_service import create_purchase
 from app.services.pricing_engine import RenewalPricing, pricing_engine
+from app.utils.pricing_utils import rage_order_total
 
 
 logger = structlog.get_logger(__name__)
@@ -198,7 +199,7 @@ def _build_quote_from_pricing(
     pricing_result: RenewalPricing,
 ) -> GiftQuote:
     """Construct GiftQuote from Tariff and RenewalPricing result."""
-    final_price = max(1, pricing_result.final_total)
+    final_price = rage_order_total(max(1, pricing_result.final_total))
     return GiftQuote(
         tariff_id=tariff.id,
         tariff_name=tariff.name,

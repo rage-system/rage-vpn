@@ -726,7 +726,9 @@ async def show_trial_offer(callback: types.CallbackQuery, db_user: User, db: Asy
 
     price_line = ''
     if settings.is_trial_paid_activation_enabled():
-        trial_price = settings.get_trial_activation_price()
+        from app.services.trial_activation_service import get_trial_activation_charge_amount
+
+        trial_price = get_trial_activation_charge_amount()
         if trial_price > 0:
             price_line = texts.t(
                 'TRIAL_PAYMENT_PRICE_LINE',

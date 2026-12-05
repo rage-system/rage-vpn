@@ -7,7 +7,7 @@ import structlog
 
 from app.config import CLASSIC_PERIOD_PRICES, PERIOD_PRICES, settings
 from app.database.crud.server_squad import get_server_squads_by_uuids
-from app.utils.pricing_utils import calculate_months_from_days, calculate_period_device_cost
+from app.utils.pricing_utils import calculate_months_from_days, calculate_period_device_cost, rage_order_total
 from app.utils.promo_offer import get_user_active_promo_discount_percent
 
 
@@ -74,7 +74,12 @@ class RenewalPricing:
     @property
     def original_total(self) -> int:
         """Price before all discounts (group + offer)."""
-        return self.final_total + self.promo_group_discount + self.promo_offer_discount
+        return (
+            self.final_total
+            + self.breakdown.get('rounding_discount_kopeks', 0)
+            + self.promo_group_discount
+            + self.promo_offer_discount
+        )
 
 
 @dataclass(frozen=True)
@@ -172,12 +177,14 @@ class PricingEngine:
         """
         base = int(tariff.daily_price_kopeks or 0)
         if getattr(subscription, 'daily_devices_billing_version', 0) != 1:
-            return PricingEngine.daily_group_price(base, user)[0]
+            return rage_order_total(PricingEngine.daily_group_price(base, user)[0])
         period_pct, devices_pct = PricingEngine.tariff_group_discounts(tariff, user, 1)
         devices = PricingEngine.tariff_device_price(
             tariff, subscription.device_limit, 1, daily_devices_billing_version=1
         )
-        return PricingEngine.apply_discount(base, period_pct) + PricingEngine.apply_discount(devices, devices_pct)
+        return rage_order_total(
+            PricingEngine.apply_discount(base, period_pct) + PricingEngine.apply_discount(devices, devices_pct)
+        )
 
     @staticmethod
     def resolve_promo_group(user: User | None):
@@ -379,7 +386,7 @@ class PricingEngine:
             upgrade_cost = raw_cost
 
         return TariffSwitchResult(
-            upgrade_cost=upgrade_cost,
+            upgrade_cost=rage_order_total(upgrade_cost),
             is_upgrade=True,
             raw_cost=raw_cost,
             group_discount_pct=group_pct,
@@ -421,7 +428,7 @@ class PricingEngine:
             upgrade_cost = daily_price
 
         return TariffSwitchResult(
-            upgrade_cost=upgrade_cost,
+            upgrade_cost=rage_order_total(upgrade_cost),
             is_upgrade=upgrade_cost > 0,
             raw_cost=daily_price,
             group_discount_pct=group_pct,
@@ -463,7 +470,7 @@ class PricingEngine:
             upgrade_cost = min_period_price
 
         return TariffSwitchResult(
-            upgrade_cost=upgrade_cost,
+            upgrade_cost=rage_order_total(upgrade_cost),
             is_upgrade=upgrade_cost > 0,
             raw_cost=min_period_price,
             group_discount_pct=group_pct,
@@ -706,6 +713,10 @@ class PricingEngine:
                 offer_pct=offer_pct,
             )
 
+        charge = rage_order_total(max(0, final_total))
+        if final_total > charge:
+            breakdown['rounding_discount_kopeks'] = final_total - charge
+
         return RenewalPricing(
             base_price=discounted_base,
             servers_price=0,
@@ -713,7 +724,7 @@ class PricingEngine:
             devices_price=discounted_devices,
             promo_group_discount=total_group_discount,
             promo_offer_discount=offer_discount,
-            final_total=max(0, final_total),
+            final_total=charge,
             period_days=period_days,
             is_tariff_mode=True,
             breakdown=breakdown,
@@ -876,6 +887,10 @@ class PricingEngine:
                 offer_pct=offer_pct,
             )
 
+        charge = rage_order_total(max(0, final_total))
+        if final_total > charge:
+            breakdown['rounding_discount_kopeks'] = final_total - charge
+
         return RenewalPricing(
             base_price=base_price,
             servers_price=servers_price,
@@ -883,7 +898,7 @@ class PricingEngine:
             devices_price=devices_price,
             promo_group_discount=total_group_discount,
             promo_offer_discount=promo_offer_discount,
-            final_total=max(0, final_total),
+            final_total=charge,
             period_days=period_days,
             is_tariff_mode=False,
             breakdown=breakdown,

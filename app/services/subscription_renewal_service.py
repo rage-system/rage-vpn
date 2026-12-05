@@ -104,14 +104,15 @@ class SubscriptionRenewalPricing:
 
         # base_original_total: legacy has it, RenewalPricing needs reconstruction
         base_original_total = int(payload.get('base_original_total', 0) or 0)
-        if not base_original_total and final_total > 0:
+        rounding_discount = int(breakdown.get('rounding_discount_kopeks', 0) or 0)
+        if not base_original_total and (final_total > 0 or rounding_discount):
             promo_group_discount = int(payload.get('promo_group_discount', 0) or 0)
-            base_original_total = final_total + promo_group_discount + promo_discount_value
+            base_original_total = final_total + rounding_discount + promo_group_discount + promo_discount_value
 
         # discounted_total: legacy has it, RenewalPricing = final + offer discount
         discounted_total = int(payload.get('discounted_total', 0) or 0)
         if not discounted_total:
-            discounted_total = final_total + promo_discount_value
+            discounted_total = final_total + rounding_discount + promo_discount_value
 
         # per_month
         per_month = int(payload.get('per_month', 0) or 0)

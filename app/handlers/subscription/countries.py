@@ -28,6 +28,7 @@ from app.states import SubscriptionStates
 from app.utils.pricing_utils import (
     apply_percentage_discount,
     calculate_prorated_price,
+    rage_order_total,
 )
 
 from .common import _get_period_hint_from_subscription, logger
@@ -313,6 +314,7 @@ async def apply_countries_changes(callback: types.CallbackQuery, db_user: User, 
             removed_names.append(country['name'])
 
     total_cost, charged_days = calculate_prorated_price(cost_per_month, subscription.end_date)
+    total_cost = rage_order_total(total_cost)
 
     added_server_prices = [
         int(component['discounted_per_month'] * charged_days / 30) for component in added_server_components
@@ -903,6 +905,7 @@ async def confirm_add_countries_to_subscription(
         if country['uuid'] in removed_countries:
             removed_countries_names.append(html.escape(country['name']))
 
+    total_price = rage_order_total(total_price)
     if new_countries and total_price > 0 and db_user.balance_kopeks < total_price:
         missing_kopeks = total_price - db_user.balance_kopeks
         message_text = texts.t(

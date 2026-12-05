@@ -273,6 +273,9 @@ async def test_quote_gift_purchase_success_and_errors(monkeypatch):
 @pytest.mark.asyncio
 async def test_purchase_gift_from_balance_success_bot_mode(monkeypatch):
     """Successful balance purchase: exact debit, GIFT_PAYMENT transaction, promo offer consumed, paid purchase created."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
     async with memory_session(monkeypatch, _TABLES) as db:
         db.add(SystemSetting(key=GIFT_ENABLED_KEY, value='true'))
 
@@ -288,12 +291,12 @@ async def test_purchase_gift_from_balance_success_bot_mode(monkeypatch):
             show_in_gift=True,
             device_limit=5,
             traffic_limit_gb=200,
-            period_prices={'30': 30000},
+            period_prices={'30': 30100},
         )
         db.add_all([buyer, tariff])
         await db.commit()
 
-        # Base price 30000 - 20% = 24000 kopeks
+        # 301 rubles less 20% gives 240.80, charged as 240 whole rubles.
         expected_price = 24000
         idempotency_key = 'checkout-key-bot-001'
 

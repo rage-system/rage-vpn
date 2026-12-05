@@ -44,6 +44,7 @@ from app.utils.pagination import paginate_list
 from app.utils.pricing_utils import (
     apply_percentage_discount,
     calculate_prorated_price,
+    rage_order_total,
 )
 from app.utils.subscription_utils import (
     get_display_subscription_link,
@@ -639,6 +640,7 @@ async def execute_change_devices(
         )
         # Прорейт по остатку подписки (как трафик/серверы), без потолка.
         price, _ = calculate_prorated_price(discounted_per_month, subscription.end_date)
+        price = rage_order_total(price)
     else:
         price = 0
 
@@ -1660,6 +1662,7 @@ async def confirm_add_devices(callback: types.CallbackQuery, db_user: User, db: 
             else texts.t('SUBSCRIPTION_UI_ONE_DAY', '1 день')
         )
 
+    price = rage_order_total(price)
     logger.info(
         'Добавление устройств',
         devices_count=devices_count,

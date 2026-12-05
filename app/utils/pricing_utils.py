@@ -16,6 +16,13 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = structlog.get_logger(__name__)
 
 
+def rage_order_total(amount_kopeks: int) -> int:
+    """Apply the Rage storefront policy once, to the final RUB order total."""
+    if settings.RAGE_CHAT_NAVIGATION:
+        return amount_kopeks // 100 * 100
+    return amount_kopeks
+
+
 def calculate_months_from_days(days: int) -> int:
     return max(1, round(days / 30))
 

@@ -67,7 +67,7 @@ from app.services.traffic_reset_policy import (
 )
 from app.services.user_cart_service import user_cart_service
 from app.utils.formatters import format_days_declension
-from app.utils.pricing_utils import format_period_description
+from app.utils.pricing_utils import format_period_description, rage_order_total
 from app.utils.subscription_utils import resolve_tariff_cart_traffic, resolve_tariff_purchase_device_limit
 from app.utils.timezone import format_local_datetime
 
@@ -1938,7 +1938,7 @@ async def _auto_add_devices(
         devices_discount_percent,
     )
     price_kopeks = int(discounted_per_month * days_left / 30)
-    price_kopeks = max(100, price_kopeks)
+    price_kopeks = rage_order_total(max(100, price_kopeks))
 
     if price_kopeks != cart_price_kopeks:
         logger.warning(
@@ -2308,6 +2308,7 @@ async def _auto_add_traffic(
     else:
         price_kopeks = discounted_per_month
 
+    price_kopeks = rage_order_total(price_kopeks)
     if cart_price_kopeks != price_kopeks:
         logger.warning(
             '🔁 Автопокупка трафика: пересчитанная цена отличается от корзины',

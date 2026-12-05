@@ -283,6 +283,51 @@ async def test_payment_policy_and_zero_price(postgres_database, monkeypatch, gat
         gateway.assert_not_awaited()
 
 
+@pytest.mark.parametrize(('base', 'total'), [(4890, 2400), (200, 100), (199, 100), (198, 0)])
+async def test_round_discounted_order_once(postgres_database, monkeypatch, gateway, base, total):
+    async with checkout(postgres_database, monkeypatch) as c:
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        c.sub.tariff.period_prices = {'30': base}
+        c.sub.tariff.device_price_kopeks = 0
+        c.user.promo_offer_discount_percent = 50
+        c.user.promo_offer_discount_expires_at = c.now + timedelta(days=2)
+        await c.db.commit()
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+        form = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
+        choices = await methods(c, state, form)
+        assert f'Итого: {total // 100} ₽' in choices.text
+        terms = (await state.get_data())['rage_quote']['terms'][0]
+        assert terms['amount'] == total and terms['promo_percent'] == 50
+        if total == 0:
+            action = button_action(choices, 'free')
+            result = await rage.renewal(action, tap(action), c.user, c.db, state)
+            assert 'Подписка оформлена' in result.text
+            assert c.user.promo_offer_discount_percent == 0
+        gateway.assert_not_awaited()
+
+
+async def test_existing_fractional_invoice_keeps_agreed_price(postgres_database, monkeypatch, gateway):
+    async with checkout(postgres_database, monkeypatch) as c:
+        await ensure_payment_method_configs(c.db)
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', False)
+        c.sub.tariff.period_prices = {'30': 20045}
+        await c.db.commit()
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+        form = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
+        action = button_action(await methods(c, state, form), 'freekassa_sbp')
+        await rage.renewal(action, tap(action), c.user, c.db, state)
+        payment = await c.db.scalar(select(FreekassaPayment))
+        assert payment.amount_kopeks == 30045
+        order_id, payment_id = payment.order_id, payment.id
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        assert not await notify(c.db, order_id, '300.00')
+        assert await notify(c.db, order_id, '300.45')
+        assert await notify(c.db, order_id, '300.45')
+        row = await c.db.get(FreekassaPayment, payment_id)
+        txn = await c.db.get(Transaction, row.transaction_id)
+        assert txn.amount_kopeks == -30045
+
+
 def enable_platega(monkeypatch):
     for key, value in {
         'PLATEGA_ENABLED': True,
@@ -363,6 +408,10 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
         enable_platega(monkeypatch)
         monkeypatch.setattr(settings, 'ENABLE_NOTIFICATIONS', channel == 'webhook')
         monkeypatch.setattr(settings, 'RAGE_PAYMENT_RECEIPTS_ENABLED', channel != 'muted')
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        # 200.99 for the period plus 100 for two extra devices.
+        tariff = await c.db.get(Tariff, 1)
+        tariff.period_prices = {'30': 20099}
         if channel == 'first_check':
             await c.db.delete(c.sub)
         if channel == 'trial_conversion':
@@ -379,7 +428,9 @@ async def test_platega_direct_settlement(postgres_database, monkeypatch, gateway
         state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
         for _ in range(2):
             form = await rage.renewal('rage:quote:1:30:3', tap('test'), c.user, c.db, state)
-            action = button_action(await methods(c, state, form), f'platega_{code}')
+            choices = await methods(c, state, form)
+            assert '300 ₽' in form.text and 'Итого: 300 ₽' in choices.text
+            action = button_action(choices, f'platega_{code}')
             invoice = await rage.renewal(action, tap(action), c.user, c.db, state)
         assert 'Platega' in invoice.text
         if channel == 'timeout':
@@ -531,7 +582,8 @@ async def test_device_addon_checkout(postgres_database, monkeypatch, gateway, fl
         await ensure_payment_method_configs(c.db)
         c.user.balance_kopeks = 25
         c.sub.remnawave_short_uuid = 'test-code'
-        c.sub.tariff.device_price_kopeks = 600 if flow == 'under_minimum' else 72000
+        # Five remaining days: 72594 * 5 // 30 = 12099 kopeks before rounding.
+        c.sub.tariff.device_price_kopeks = 600 if flow == 'under_minimum' else 72594
         await c.db.commit()
         state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
         edit = AsyncMock()
@@ -548,6 +600,7 @@ async def test_device_addon_checkout(postgres_database, monkeypatch, gateway, fl
             assert 'нет доступных способов' in summary and not any('devicepay' in a for a in actions.values() if a)
             create.assert_not_awaited()
             return
+        assert 'места: 120 ₽' in summary
         assert {'СБП', 'Криптовалюта'} <= actions.keys()
         action = actions['СБП']
         discard.assert_not_awaited()

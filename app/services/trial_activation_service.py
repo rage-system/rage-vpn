@@ -10,6 +10,7 @@ from app.database.crud.subscription import decrement_subscription_server_counts
 from app.database.crud.transaction import create_transaction
 from app.database.crud.user import add_user_balance, subtract_user_balance
 from app.database.models import PaymentMethod, Subscription, TransactionType, User
+from app.utils.pricing_utils import rage_order_total
 
 
 logger = structlog.get_logger(__name__)
@@ -50,7 +51,7 @@ def get_trial_activation_charge_amount() -> int:
     except (TypeError, ValueError):  # pragma: no cover - defensive
         price_kopeks = 0
 
-    return max(0, price_kopeks)
+    return rage_order_total(max(0, price_kopeks))
 
 
 def preview_trial_activation_charge(user: User) -> int:

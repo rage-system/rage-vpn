@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 from app.config import settings
 from app.services.pricing_engine import PricingEngine
-from app.utils.pricing_utils import apply_percentage_discount, calculate_prorated_price
+from app.utils.pricing_utils import apply_percentage_discount, calculate_prorated_price, rage_order_total
 from app.utils.subscription_utils import resolve_tariff_purchase_device_limit
 
 
@@ -83,4 +83,4 @@ def prorated_device_price(user, sub, target, included, monthly_price):
     percent = PricingEngine.get_addon_discount_percent(user, 'devices', days)
     discounted, discount = apply_percentage_discount(extra * monthly_price, percent)
     price, charged_days = calculate_prorated_price(discounted, sub.end_date)
-    return price, charged_days, int(discount * charged_days / 30), percent
+    return rage_order_total(price), charged_days, int(discount * charged_days / 30), percent

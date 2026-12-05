@@ -92,6 +92,7 @@ from app.services.trial_activation_service import (
     TrialPaymentChargeFailed,
     TrialPaymentInsufficientFunds,
     charge_trial_activation_if_required,
+    get_trial_activation_charge_amount,
     preview_trial_activation_charge,
     revert_trial_activation,
     rollback_trial_subscription_activation,
@@ -3641,7 +3642,7 @@ async def get_subscription_details(
 
     trial_available = _is_trial_available_for_user(user)
     trial_duration_days = settings.TRIAL_DURATION_DAYS if settings.TRIAL_DURATION_DAYS > 0 else None
-    trial_price_kopeks = settings.get_trial_activation_price()
+    trial_price_kopeks = get_trial_activation_charge_amount()
     trial_payment_required = settings.is_trial_paid_activation_enabled() and trial_price_kopeks > 0
     trial_price_label = settings.format_price(trial_price_kopeks) if trial_payment_required else None
 
