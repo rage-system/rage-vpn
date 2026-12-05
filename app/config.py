@@ -596,6 +596,7 @@ class Settings(BaseSettings):
 
     SUBSCRIPTION_RENEWAL_BALANCE_THRESHOLD_KOPEKS: int = 20000
 
+    SUBSCRIPTION_MONITORING_ENABLED: bool = True
     MONITORING_INTERVAL: int = 60
     # Жёсткий per-send таймаут (сек) на отправку уведомлений из MonitoringService.
     # Дефолтный session timeout aiogram = 60s; при медленном канале до Telegram

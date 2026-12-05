@@ -725,7 +725,10 @@ async def main():
             '📈',
             success_message='Служба мониторинга запущена',
         ) as stage:
-            monitoring_task = asyncio.create_task(monitoring_service.start_monitoring())
+            if settings.SUBSCRIPTION_MONITORING_ENABLED:
+                monitoring_task = asyncio.create_task(monitoring_service.start_monitoring())
+            else:
+                stage.skip('Мониторинг подписок выключен настройкой')
             stage.log(f'Интервал опроса: {settings.MONITORING_INTERVAL}с')
 
         async with timeline.stage(
@@ -909,7 +912,7 @@ async def main():
             while not killer.exit:
                 await asyncio.sleep(1)
 
-                if monitoring_task.done():
+                if monitoring_task and monitoring_task.done():
                     exception = monitoring_task.exception()
                     if exception:
                         logger.error('Служба мониторинга завершилась с ошибкой', error=exception)
