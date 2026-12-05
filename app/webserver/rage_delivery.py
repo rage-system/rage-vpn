@@ -2,7 +2,7 @@
 
 import secrets
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, FastAPI, Request, Response
 
 from app.config import settings
 from app.database.database import AsyncSessionLocal
@@ -40,3 +40,10 @@ async def delivery(request: Request):
         # Never log the personal URL, a client header, a panel response or a SQL bind value.
         return Response(status_code=503, headers=denied)
     return Response(status_code=204, headers={**denied, 'X-Rage-Target': '/api/sub/' + key, 'X-Rage-Managed': '1'})
+
+
+def create_origin_app():
+    """Run only the existing subscription authorization route while Telegram is offline."""
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.include_router(router)
+    return app
