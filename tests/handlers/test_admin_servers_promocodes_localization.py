@@ -79,7 +79,7 @@ async def test_invalid_promo_code_does_not_mutate_state_or_access_database(monke
     message = SimpleNamespace(text='?', answer=AsyncMock())
     state = SimpleNamespace(update_data=AsyncMock())
     lookup = AsyncMock()
-    monkeypatch.setattr(promocodes, 'get_promocode_by_code', lookup)
+    monkeypatch.setattr(promocodes, 'promocode_code_exists', lookup)
     await _unwrap(promocodes.process_promocode_code)(message, SimpleNamespace(language=language), state, object())
     message.answer.assert_awaited_once_with(get_texts(language).t('ADMIN_PROMOCODE_UI_065'))
     state.update_data.assert_not_awaited()

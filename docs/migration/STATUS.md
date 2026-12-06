@@ -1,5 +1,19 @@
 # Состояние миграции Rage VPN
 
+## Регистр промокодов, 6 декабря 2026 года
+
+После `d2a51bcb` бот, кабинет и Mini App находят один и тот же промокод при смене регистра. Изменены общий поиск, проверка имени в админке, передача кода при выборе подписки и сохранение подтверждённого написания при импорте. Схема БД остаётся на ревизии 0145. Для трёх пар исторических кампаний с совпадающими написаниями сохранён выбор по точному вводу. Правило разрешения таких пар и ограничения для архивных записей с одним хешем описаны в [бизнес-логике](BUSINESS_LOGIC.md#регистр-промокодов).
+
+На изолированном PostgreSQL 16 и тестовых интеграциях проверены обычные коды, оба способа хранения исторического имени, старые записи только с хешем, персональное право, лимит активаций, конфликт имён и выбор подписки в Mini App. Основной прогон дал 247 успешных тестов и 56 предупреждений. Отдельная проверка Mini App прошла с 24 предупреждениями. Ruff и `git diff --check` прошли. Выкладка и проверка пользовательских интерфейсов в рабочей системе остаются отдельными действиями.
+
+Для воспроизведения в Bash задать `TEST_DATABASE_URL` выделенной тестовой базы, которую разрешено очищать. Итоговый набор включает отдельную проверку Mini App.
+
+```bash
+REQUIRE_POSTGRES_TESTS=1 python -m pytest -q -p no:cacheprovider --disable-warnings --tb=short \
+  tests/database/test_{rage_import_postgres,promocode_redemption_groups,promocode_panel_failure_postgres,daily_promo_days_postgres}.py \
+  tests/{crud/test_promocode_crud,handlers/test_admin_servers_promocodes_localization,handlers/test_rage_navigation,services/test_promocode_service,services/test_combo_promocode,cabinet/test_promocode_traffic_roundtrip,cabinet/test_promocode_error_contract,webapi/test_promocode_traffic_roundtrip,integration/test_promocode_promo_group_flow}.py
+```
+
 ## Главное меню Rage, 6 декабря 2026 года
 
 После публикации групп промокодов (`1ebdb91a`) изменены главный экран и кабинет в режиме `RAGE_CHAT_NAVIGATION=true`. Вход в админ-панель отображается на главной для Telegram ID из `ADMIN_IDS` при любом состоянии подписки. Старый callback `rage:more` возвращает на главную, включая ранее отправленные сообщения. Владелец незавершённого счёта может проверить его из кабинета. [Карта экранов](SCREEN_MAPPING.md), [пользовательские сценарии](USER_FLOWS.md).

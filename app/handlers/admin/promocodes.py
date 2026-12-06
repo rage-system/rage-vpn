@@ -11,11 +11,11 @@ from app.database.crud.promo_group import get_promo_group_by_id, get_promo_group
 from app.database.crud.promocode import (
     create_promocode,
     delete_promocode,
-    get_promocode_by_code,
     get_promocode_by_id,
     get_promocode_statistics,
     get_promocodes_count,
     get_promocodes_list,
+    promocode_code_exists,
     update_promocode,
 )
 from app.database.models import PromoCodeType, User
@@ -757,8 +757,7 @@ async def process_promocode_code(message: types.Message, db_user: User, state: F
         )
         return
 
-    existing = await get_promocode_by_code(db, code)
-    if existing:
+    if await promocode_code_exists(db, message.text):
         await message.answer(
             get_texts(db_user.language).t('ADMIN_PROMOCODE_UI_066', '❌ Промокод с таким кодом уже существует')
         )

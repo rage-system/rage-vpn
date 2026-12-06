@@ -4290,7 +4290,7 @@ async def activate_promo_code(
             detail={'code': 'user_not_found', 'message': 'User not found'},
         )
 
-    code = (payload.code or '').strip().upper()
+    code = (payload.code or '').strip()
     if not code:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,

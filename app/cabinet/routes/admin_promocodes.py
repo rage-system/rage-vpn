@@ -21,11 +21,11 @@ from app.database.crud.promo_group import (
 from app.database.crud.promocode import (
     create_promocode,
     delete_promocode,
-    get_promocode_by_code,
     get_promocode_by_id,
     get_promocode_statistics,
     get_promocodes_count,
     get_promocodes_list,
+    promocode_code_exists,
     update_promocode,
 )
 from app.database.crud.tariff import get_tariff_by_id
@@ -428,8 +428,7 @@ async def create_promocode_endpoint(
     normalized_valid_from = _normalize_datetime(payload.valid_from)
     normalized_valid_until = _normalize_datetime(payload.valid_until)
 
-    existing = await get_promocode_by_code(db, normalized_code)
-    if existing:
+    if await promocode_code_exists(db, payload.code):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, 'Promo code with this code already exists')
 
     # 0 means unlimited — convert to large number for is_valid check (current_uses < max_uses)
@@ -485,11 +484,10 @@ async def update_promocode_endpoint(
 
     if payload.code is not None:
         normalized_code = payload.code.strip().upper()
-        if normalized_code != promocode.code:
-            existing = await get_promocode_by_code(db, normalized_code)
-            if existing and existing.id != promocode_id:
+        if normalized_code != promocode.code.upper():
+            if await promocode_code_exists(db, payload.code, exclude_id=promocode_id):
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, 'Promo code with this code already exists')
-        updates['code'] = normalized_code
+            updates['code'] = normalized_code
 
     if payload.type is not None:
         updates['type'] = payload.type.value

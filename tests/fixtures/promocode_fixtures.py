@@ -92,6 +92,7 @@ def sample_promocode_promo_group(sample_promo_group):
     return SimpleNamespace(
         id=3,
         code='VIPGROUP',
+        legacy_code_hash=None,
         type=PromoCodeType.PROMO_GROUP.value,
         balance_bonus_kopeks=0,
         subscription_days=0,

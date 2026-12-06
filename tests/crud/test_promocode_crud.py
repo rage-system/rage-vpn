@@ -91,9 +91,7 @@ async def test_get_promocode_by_code_loads_promo_group(
     - Verify promo_group data is accessible
     """
     # Setup mock result
-    mock_result = AsyncMock()
-    mock_result.scalar_one_or_none = lambda: sample_promocode_promo_group
-    mock_db_session.execute = AsyncMock(return_value=mock_result)
+    mock_db_session.scalars = AsyncMock(return_value=[sample_promocode_promo_group])
 
     # Execute
     promocode = await get_promocode_by_code(mock_db_session, 'VIPGROUP')
@@ -105,7 +103,7 @@ async def test_get_promocode_by_code_loads_promo_group(
     assert promocode.promo_group.name == 'Test VIP Group'
 
     # Verify execute was called (query was executed)
-    mock_db_session.execute.assert_awaited_once()
+    mock_db_session.scalars.assert_awaited_once()
 
 
 async def test_get_promocodes_list_loads_promo_groups(

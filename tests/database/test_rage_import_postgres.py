@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.database.crud.freekassa import create_freekassa_payment
+from app.database.crud.promocode import check_promocode_validity, get_promocode_by_code, promocode_code_exists
 from app.database.crud.user import create_user, get_user_by_referral_code, get_user_by_telegram_id
 from app.database.models import (
     ImportedDeviceSeat,
@@ -29,7 +30,7 @@ from app.services.promocode_service import PromoCodeService
 from app.services.referral_service import referral_payment_reward
 from app.services.referral_withdrawal_service import ReferralWithdrawalService
 from app.utils.promo_offer import get_user_active_promo_discount_percent
-from scripts.rage_migration.plan import seat_end
+from scripts.rage_migration.plan import remember_promo_spelling, seat_end
 from tests.fixtures.postgres_db import postgres_sessions
 
 
@@ -139,6 +140,50 @@ async def test_duplicate_webhook_and_unknown_old_order(postgres_database, monkey
         referral.assert_awaited_once()
 
 
+@pytest.mark.parametrize('storage', ['native', 'verified_name', 'verified_import', 'old_hash'])
+async def test_promo_case_reuses_one_campaign(postgres_database, storage):
+    async with postgres_sessions(postgres_database, [User.__table__, PromoCode.__table__], 1) as (db,):
+        spelling = 'Rage' if storage == 'old_hash' else 'RaGe'
+        values = {}
+        if storage != 'native':
+            values = {'legacy_code_hash': hashlib.sha256(spelling.encode()).hexdigest(), 'legacy_terms': {}}
+        if storage == 'verified_import':
+            remember_promo_spelling(values, 'unverified label')
+            assert values['legacy_terms'] == {}
+            remember_promo_spelling(values, spelling)
+        promo = PromoCode(
+            code='INTERNAL' if storage in ('verified_import', 'old_hash') else spelling,
+            type='discount',
+            max_uses=10,
+            balance_bonus_kopeks=15,
+            **values,
+        )
+        user = User(id=1)
+        db.add_all([user, promo])
+        await db.commit()
+        for code in ('Rage', 'RAGE', 'rage', 'rAgE'):
+            assert (await check_promocode_validity(db, code))['promocode'].id == promo.id
+            assert await promocode_code_exists(db, code)
+        assert not await get_promocode_by_code(db, 'INTERNAL')
+        assert not await get_promocode_by_code(db, 'ra_e')
+        service = PromoCodeService()
+        assert (await service.activate_promocode(db, user.id, 'rage'))['success']
+        assert (await service.activate_promocode(db, user.id, 'RAGE'))['error'] == 'already_used_by_user'
+        assert promo.current_uses == 1
+
+
+async def test_case_collision_preserves_exact_campaigns(postgres_database):
+    async with postgres_sessions(postgres_database, [PromoCode.__table__], 1) as (db,):
+        original = PromoCode(code='RaGe', legacy_code_hash=hashlib.sha256(b'RaGe').hexdigest(), type='discount')
+        other = PromoCode(code='RAGE', type='balance')
+        db.add_all([original, other])
+        await db.commit()
+        assert await get_promocode_by_code(db, 'RaGe') is original
+        assert await get_promocode_by_code(db, 'RAGE') is other
+        assert await get_promocode_by_code(db, 'rage') is None
+        assert await promocode_code_exists(db, 'rage', exclude_id=original.id)
+
+
 async def test_hashed_offer_requires_grant_and_correct_period(postgres_database):
     now = datetime.now(UTC)
     async with postgres_sessions(postgres_database, [User.__table__, PromoCode.__table__], 1) as (db,):
@@ -156,11 +201,11 @@ async def test_hashed_offer_requires_grant_and_correct_period(postgres_database)
         await db.commit()
         service = PromoCodeService()
         assert not (await service.activate_promocode(db, u.id, 'INTERNAL'))['success']
-        assert not (await service.activate_promocode(db, u.id, 'MIXED'))['success']
+        assert (await service.activate_promocode(db, u.id, 'MIXED'))['error'] == 'expired'
         assert not (await service.activate_promocode(db, u.id, 'Mixed'))['success']
         db.add(ImportedPromoGrant(promocode_id=p.id, user_id=u.id, saved=False, grant_until=now + timedelta(days=1)))
         await db.commit()
-        assert (await service.activate_promocode(db, u.id, 'Mixed'))['success']
+        assert (await service.activate_promocode(db, u.id, 'mIxEd'))['success']
         assert get_user_active_promo_discount_percent(u, period_days=30) == 30
         assert get_user_active_promo_discount_percent(u, period_days=90) == 0
         assert not (await service.activate_promocode(db, u.id, 'Mixed'))['success']
@@ -199,6 +244,44 @@ async def test_expired_slot_does_not_reduce_a_subsequent_purchase(postgres_datab
         assert list(await db.scalars(select(ImportedDeviceSeat.state).order_by(ImportedDeviceSeat.id))) == [
             'expired',
             'review',
+        ]
+
+
+async def test_miniapp_keeps_imported_code_when_selecting_subscription(postgres_database, monkeypatch):
+    from app.webapi.routes import miniapp
+
+    monkeypatch.setattr(miniapp, 'parse_webapp_init_data', lambda *_: {'user': {'id': 101}})
+    monkeypatch.setattr(settings, 'MULTI_TARIFF_ENABLED', True)
+    monkeypatch.setattr(settings, 'SALES_MODE', 'tariffs')
+    monkeypatch.setattr(miniapp.promo_code_service.subscription_service, 'update_remnawave_user', AsyncMock())
+    monkeypatch.setattr(miniapp.promo_code_service.subscription_service, 'sync_remnawave_user', AsyncMock())
+    until = datetime.now(UTC) + timedelta(days=10)
+    async with postgres_sessions(postgres_database, [User.__table__, PromoCode.__table__], 1) as (db,):
+        user = User(id=1, telegram_id=101)
+        promo = PromoCode(
+            code='INTERNAL',
+            type='subscription_days',
+            subscription_days=3,
+            legacy_code_hash=hashlib.sha256(b'RaGe').hexdigest(),
+        )
+        user.subscriptions = [
+            Subscription(id=i, status='active', remnawave_short_id=f'test-{i}', end_date=until) for i in (1, 2)
+        ]
+        db.add_all([user, promo])
+        await db.commit()
+        choice = await miniapp.activate_promo_code(
+            miniapp.MiniAppPromoCodeActivationRequest(initData='test', code='RaGe'), db
+        )
+        assert choice.error == 'select_subscription'
+        assert choice.code == 'RaGe'
+        assert {item.id for item in choice.eligible_subscriptions} == {1, 2}
+        applied = await miniapp.activate_promo_code(
+            miniapp.MiniAppPromoCodeActivationRequest(initData='test', code=choice.code, subscription_id=2), db
+        )
+        assert applied.success
+        assert list(await db.scalars(select(Subscription.end_date).order_by(Subscription.id))) == [
+            until,
+            until + timedelta(days=3),
         ]
 
 

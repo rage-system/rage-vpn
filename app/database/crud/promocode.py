@@ -13,16 +13,60 @@ from app.utils.timezone import local_day_start
 logger = structlog.get_logger(__name__)
 
 
+def _code_hash(code: str) -> str:
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def _promocode_candidates(code: str, hashes: set[str], upper_hash: str):
+    return select(PromoCode).where(
+        (func.upper(PromoCode.code) == code.upper())
+        | PromoCode.legacy_code_hash.in_(hashes)
+        | (PromoCode.legacy_terms['uppercase_code_hash'].as_string() == upper_hash)
+    )
+
+
+def _legacy_code_hashes(code: str) -> set[str]:
+    # Older imports can contain only the original, case-sensitive digest.
+    return {_code_hash(value) for value in (code, code.upper(), code.lower(), code.capitalize())}
+
+
+async def promocode_code_exists(db: AsyncSession, code: str, *, exclude_id: int | None = None) -> bool:
+    code = code.strip()
+    query = _promocode_candidates(code, _legacy_code_hashes(code), _code_hash(code.upper()))
+    if exclude_id is not None:
+        query = query.where(PromoCode.id != exclude_id)
+    return bool(await db.scalar(select(query.exists())))
+
+
 async def get_promocode_by_code(db: AsyncSession, code: str) -> PromoCode | None:
-    result = await db.execute(
-        select(PromoCode)
-        .options(selectinload(PromoCode.uses), selectinload(PromoCode.promo_group))
-        .where(
-            ((PromoCode.legacy_code_hash.is_(None)) & (PromoCode.code == code.upper()))
-            | (PromoCode.legacy_code_hash == hashlib.sha256(code.strip().encode()).hexdigest())
+    code = code.strip()
+    hashes = _legacy_code_hashes(code)
+    upper_hash = _code_hash(code.upper())
+    result = await db.scalars(
+        _promocode_candidates(code, hashes, upper_hash).options(
+            selectinload(PromoCode.uses), selectinload(PromoCode.promo_group)
         )
     )
-    return result.scalar_one_or_none()
+    # Imported display names can be internal IDs or administrative labels.
+    # Only a spelling verified against the original digest is redeemable.
+    matches = [
+        promo
+        for promo in result
+        if not promo.legacy_code_hash
+        or promo.legacy_code_hash in hashes
+        or (promo.legacy_terms or {}).get('uppercase_code_hash') == upper_hash
+        or _code_hash(promo.code) == promo.legacy_code_hash
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    # Historical campaigns can differ only in case and grant different rewards.
+    exact_hash = _code_hash(code)
+    exact = [
+        promo
+        for promo in matches
+        if promo.legacy_code_hash == exact_hash or (not promo.legacy_code_hash and promo.code == code)
+    ]
+    return exact[0] if len(exact) == 1 else None
 
 
 async def get_promocode_by_id(db: AsyncSession, promo_id: int) -> PromoCode | None:
@@ -71,7 +115,7 @@ async def create_promocode(
     promo_group_id: int | None = None,
 ) -> PromoCode:
     promocode = PromoCode(
-        code=code.upper(),
+        code=code.strip().upper(),
         type=type.value,
         balance_bonus_kopeks=balance_bonus_kopeks,
         subscription_days=subscription_days,

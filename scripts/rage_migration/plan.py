@@ -597,11 +597,17 @@ async def historical_rights(plan, rage, ids, panel_rows):
     return claims
 
 
+def remember_promo_spelling(campaign, spelling):
+    code = (spelling or '').strip()
+    if code and hashlib.sha256(code.encode()).hexdigest() == campaign['legacy_code_hash']:
+        campaign['legacy_terms']['uppercase_code_hash'] = hashlib.sha256(code.upper().encode()).hexdigest()
+
+
 async def promos(plan, rage, ids):
-    campaigns = await rage.fetch("""SELECT id,code_hash,kind,days,discount_percent,max_uses,per_user_limit,
+    campaigns = await rage.fetch("""SELECT id,code_hash,label,kind,days,discount_percent,max_uses,per_user_limit,
         target_user_id,allowed_days,first_payment_only,marketing_monthly,active,created_at,expires_at
         FROM admin_promos
-        UNION ALL SELECT source_campaign_id,code_hash,kind,days,discount_percent,max_uses,per_user_limit,
+        UNION ALL SELECT source_campaign_id,code_hash,label,kind,days,discount_percent,max_uses,per_user_limit,
         target_user_id,allowed_days,first_payment_only,marketing_monthly,active,imported_at,expires_at
         FROM business_source.admin_promos b WHERE NOT EXISTS (SELECT FROM admin_promos a WHERE a.code_hash=b.code_hash OR a.id=b.source_campaign_id)
         ORDER BY id""")
@@ -633,11 +639,13 @@ async def promos(plan, rage, ids):
                 'expires': c['expires_at'].isoformat() if c['expires_at'] else None,
             },
         )
+        remember_promo_spelling(row, c['label'])
         by_id[c['id']] = row
         by_hash[c['code_hash']] = row
     for old in await rage.fetch('SELECT * FROM business_source.admin_promos ORDER BY source_campaign_id'):
         target = by_hash.get(old['code_hash'])
         if target:
+            remember_promo_spelling(target, old['label'])
             by_id[old['source_campaign_id']] = target
         else:
             plan.stats['review.changed_campaign_hash'] += 1
@@ -671,6 +679,7 @@ async def promos(plan, rage, ids):
                 not s['used_at'] and (not s['expires_at'] or s['expires_at'] > plan.at)
             )
             continue
+        remember_promo_spelling(c, s['code'])
         key = (c['id'], ids[s['user_id']])
         if s['used_at']:
             used[key] = min(used.get(key, s['used_at']), s['used_at'])

@@ -29,9 +29,8 @@ logger = structlog.get_logger(__name__)
 class _SelectSubscriptionRequired(Exception):
     """Raised when multi-tariff promo requires user to select a subscription."""
 
-    def __init__(self, eligible_subscriptions: list[dict], code: str):
+    def __init__(self, eligible_subscriptions: list[dict]):
         self.eligible_subscriptions = eligible_subscriptions
-        self.code = code
         super().__init__('select_subscription')
 
 
@@ -155,6 +154,7 @@ class PromoCodeService:
                 if getattr(user, 'has_had_paid_subscription', False):
                     return {'success': False, 'error': 'not_first_purchase'}
 
+            selection_code = code if getattr(promocode, 'legacy_code_hash', None) else promocode.code
             promo_terms = tuple(
                 getattr(promocode, key, None)
                 for key in (
@@ -182,7 +182,7 @@ class PromoCodeService:
                         'success': False,
                         'error': 'select_subscription',
                         'eligible_subscriptions': exc.eligible_subscriptions,
-                        'code': code if getattr(promocode, 'legacy_code_hash', None) else exc.code,
+                        'code': selection_code,
                     }
                 except ValueError as exc:
                     if str(exc) in ('no_subscription_for_days', 'subscription_not_found'):
@@ -287,7 +287,7 @@ class PromoCodeService:
                     'success': False,
                     'error': 'select_subscription',
                     'eligible_subscriptions': e.eligible_subscriptions,
-                    'code': e.code,
+                    'code': selection_code,
                 }
             except ValueError as e:
                 error_key = str(e)
@@ -547,7 +547,6 @@ class PromoCodeService:
                     {'id': s.id, 'tariff_name': s.tariff.name if s.tariff else f'#{s.id}', 'days_left': s.days_left}
                     for s in eligible
                 ],
-                code=promocode.code,
             )
         # Prefer non-daily subscription with most days remaining
         elif eligible:
