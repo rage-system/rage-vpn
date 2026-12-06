@@ -7062,5 +7062,19 @@
   "RAGE_WELCOME": "— Connect in a few steps\n— On your phone or computer",
   "RAGE_ACCESS_UNTIL": "Access until: {end}",
   "RAGE_TRIAL_INVITE": "🎁 Try it free for {days}. No card needed.",
-  "RAGE_TRIAL_BUTTON": "🎁 Try {days} free"
+  "RAGE_TRIAL_BUTTON": "🎁 Try {days} free",
+  "ADMIN_CODE_GROUPS": "Groups",
+  "ADMIN_CODE_GROUPS_INFO": "Promo code groups\n\nEach user can redeem one code per group. Earlier redemptions of current group members also count.",
+  "ADMIN_CODE_GROUP_CURRENT": "Group: {name}",
+  "ADMIN_CODE_GROUP_NONE": "No group",
+  "ADMIN_CODE_GROUP_PICK": "Choose a group for promo code <code>{code}</code>.",
+  "ADMIN_CODE_GROUP_CREATE": "Create group",
+  "ADMIN_CODE_GROUPS_EMPTY": "No groups yet.",
+  "ADMIN_CODE_GROUP_MISSING": "Group not found.",
+  "ADMIN_CODE_GROUP_NO_MEMBERS": "This group has no promo codes yet. Edit a promo code to add it.",
+  "ADMIN_CODE_GROUP_INPUT": "Enter a group name on one line, between 1 and 64 characters.",
+  "ADMIN_CODE_GROUP_DUPLICATE": "A group with this name already exists. Enter another name.",
+  "ADMIN_CODE_GROUP_CREATED": "Group “{name}” created. You can now select it when editing a promo code.",
+  "ADMIN_CODE_GROUP_SAVED": "Promo code <code>{code}</code>\nGroup: {name}",
+  "PROMOCODE_GROUP_USED": "You have already redeemed a promo code from this group."
 }

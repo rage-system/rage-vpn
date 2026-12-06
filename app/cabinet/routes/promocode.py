@@ -106,6 +106,7 @@ async def activate_promocode(
         'not_yet_valid': 'Promo code is not yet active',
         'used': 'Promo code has been fully used',
         'already_used_by_user': 'You have already used this promo code',
+        'promocode_group_used': 'You have already used a promo code from this group',
         'active_discount_exists': 'You already have an active discount. Deactivate it first via /deactivate-discount',
         'no_subscription_for_days': 'This promo code requires an active or expired subscription',
         'subscription_not_found': 'Subscription not found',

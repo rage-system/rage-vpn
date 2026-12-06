@@ -2,7 +2,7 @@ import hashlib
 from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -32,7 +32,9 @@ async def get_promocode_by_id(db: AsyncSession, promo_id: int) -> PromoCode | No
     """
     result = await db.execute(
         select(PromoCode)
-        .options(selectinload(PromoCode.uses), selectinload(PromoCode.promo_group))
+        .options(
+            selectinload(PromoCode.uses), selectinload(PromoCode.promo_group), selectinload(PromoCode.redemption_group)
+        )
         .where(PromoCode.id == promo_id)
     )
     return result.scalar_one_or_none()
@@ -96,6 +98,35 @@ async def check_user_promocode_usage(db: AsyncSession, user_id: int, promocode_i
         select(PromoCodeUse).where(and_(PromoCodeUse.user_id == user_id, PromoCodeUse.promocode_id == promocode_id))
     )
     return result.scalar_one_or_none() is not None
+
+
+def used_code_in_group(user_id: int, group_id: int):
+    return (
+        select(PromoCodeUse.id)
+        .join(PromoCode, PromoCode.id == PromoCodeUse.promocode_id)
+        .where(PromoCodeUse.user_id == user_id, PromoCode.redemption_group_id == group_id)
+        .exists()
+    )
+
+
+async def reserve_grouped_promocode_use(db: AsyncSession, promo: PromoCode, user_id: int) -> PromoCodeUse | None:
+    """The activation service holds the user and code locks. SQLite also checks at insert time."""
+    if db.get_bind().dialect.name == 'sqlite':
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+
+    return await db.scalar(
+        insert(PromoCodeUse)
+        .from_select(
+            ['promocode_id', 'user_id', 'used_at'],
+            select(literal(promo.id), literal(user_id), literal(datetime.now(UTC))).where(
+                ~used_code_in_group(user_id, promo.redemption_group_id)
+            ),
+        )
+        .on_conflict_do_nothing(index_elements=['user_id', 'promocode_id'])
+        .returning(PromoCodeUse)
+    )
 
 
 async def create_promocode_use(db: AsyncSession, promocode_id: int, user_id: int) -> PromoCodeUse | None:
@@ -215,7 +246,7 @@ async def get_active_discount_promocode_for_user(
 ) -> tuple[PromoCode | None, PromoCodeUse | None]:
     """
     Находит активный промокод на скидку, который сейчас действует у пользователя.
-    Ищет по source-полю пользователя (формат 'promocode:CODE').
+    Ищет по source-полю пользователя (promocode:CODE или rage:ID).
 
     Returns:
         Кортеж (PromoCode, PromoCodeUse) или (None, None) если ничего не найдено.
@@ -228,11 +259,15 @@ async def get_active_discount_promocode_for_user(
         return None, None
 
     source = getattr(user, 'promo_offer_discount_source', None)
-    if not source or not source.startswith('promocode:'):
+    if not source:
         return None, None
-
-    code = source.split(':', 1)[1]
-    promocode = await get_promocode_by_code(db, code)
+    kind, _, key = source.partition(':')
+    if kind == 'rage' and key.isascii() and key.isdigit() and len(key) <= 10 and int(key) <= 2_147_483_647:
+        promocode = await db.get(PromoCode, int(key))
+    elif kind == 'promocode':
+        promocode = await get_promocode_by_code(db, key)
+    else:
+        return None, None
     if not promocode:
         return None, None
 

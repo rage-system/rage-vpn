@@ -3449,6 +3449,13 @@ class SubscriptionConversion(Base):
         return f'<SubscriptionConversion(user_id={self.user_id}, converted_at={self.converted_at})>'
 
 
+class PromoCodeRedemptionGroup(Base):
+    __tablename__ = 'promocode_redemption_groups'
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(64), nullable=False, unique=True)
+
+
 class PromoCode(Base):
     __tablename__ = 'promocodes'
     __table_args__ = (UniqueConstraint('legacy_code_hash', name='uq_promocodes_legacy_hash'),)
@@ -3458,6 +3465,13 @@ class PromoCode(Base):
     code = Column(String(50), unique=True, nullable=False, index=True)
     legacy_code_hash = Column(String(64))
     legacy_terms = Column(JSON, nullable=True)
+    redemption_group_id = Column(
+        Integer,
+        ForeignKey('promocode_redemption_groups.id', name='fk_promocodes_redemption_group', ondelete='SET NULL'),
+        nullable=True,
+        index=True,
+    )
+    redemption_group = relationship('PromoCodeRedemptionGroup')
     type = Column(String(50), nullable=False)
 
     balance_bonus_kopeks = Column(Integer, default=0)

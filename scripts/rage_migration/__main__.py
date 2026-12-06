@@ -157,7 +157,7 @@ async def migrate(args):
         guard = connections['stage_bedolaga']
         require(await guard.fetchval('SELECT pg_try_advisory_lock(7824619218)'), 'another import is running')
         require(
-            await target_columns_signature(guard) == '80528aacdafb1e843bab1beda0993f539eef132ae6b94c818281a94d91d3fec1',
+            await target_columns_signature(guard) == '9cf4eff4f3859072dac4eadf24a83bbddae9f60b11402fc9ae1795f099477939',
             'target columns differ from the audited Bedolaga revision',
         )
         for name in ('stage_rage', 'stage_remnawave'):
@@ -210,7 +210,7 @@ async def migrate(args):
                 'target connection changed',
             )
             require(
-                await conn.scalar(text('SELECT version_num FROM alembic_version')) == '0144',
+                await conn.scalar(text('SELECT version_num FROM alembic_version')) == '0145',
                 'incorrect Bedolaga revision',
             )
             actual = set(

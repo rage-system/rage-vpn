@@ -7062,5 +7062,19 @@
   "RAGE_WELCOME": "— اتصال در چند گام\n— روی گوشی یا رایانه",
   "RAGE_ACCESS_UNTIL": "اعتبار دسترسی تا {end}",
   "RAGE_TRIAL_INVITE": "🎁 به مدت {days} رایگان امتحان کن. نیازی به کارت نیست.",
-  "RAGE_TRIAL_BUTTON": "🎁 آزمایش رایگان برای {days}"
+  "RAGE_TRIAL_BUTTON": "🎁 آزمایش رایگان برای {days}",
+  "ADMIN_CODE_GROUPS": "گروه‌ها",
+  "ADMIN_CODE_GROUPS_INFO": "گروه‌های کد تخفیف\n\nهر کاربر می‌تواند از هر گروه یک کد استفاده کند. استفاده‌های قبلی از کدهایی که اکنون در گروه هستند نیز محاسبه می‌شوند.",
+  "ADMIN_CODE_GROUP_CURRENT": "گروه: {name}",
+  "ADMIN_CODE_GROUP_NONE": "بدون گروه",
+  "ADMIN_CODE_GROUP_PICK": "گروه کد <code>{code}</code> را انتخاب کنید.",
+  "ADMIN_CODE_GROUP_CREATE": "ایجاد گروه",
+  "ADMIN_CODE_GROUPS_EMPTY": "هنوز گروهی وجود ندارد.",
+  "ADMIN_CODE_GROUP_MISSING": "گروه پیدا نشد.",
+  "ADMIN_CODE_GROUP_NO_MEMBERS": "این گروه هنوز کدی ندارد. هنگام ویرایش کد می‌توانید آن را به گروه اضافه کنید.",
+  "ADMIN_CODE_GROUP_INPUT": "نام گروه را در یک خط و بین ۱ تا ۶۴ نویسه وارد کنید.",
+  "ADMIN_CODE_GROUP_DUPLICATE": "گروهی با این نام وجود دارد. نام دیگری وارد کنید.",
+  "ADMIN_CODE_GROUP_CREATED": "گروه «{name}» ایجاد شد. اکنون هنگام ویرایش کد می‌توانید آن را انتخاب کنید.",
+  "ADMIN_CODE_GROUP_SAVED": "کد <code>{code}</code>\nگروه: {name}",
+  "PROMOCODE_GROUP_USED": "شما قبلاً از یک کد این گروه استفاده کرده‌اید."
 }

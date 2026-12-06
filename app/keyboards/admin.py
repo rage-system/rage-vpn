@@ -1,6 +1,8 @@
 from typing import Any
 
+from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from pydantic import Field
 
 from app.localization.texts import get_texts
 
@@ -426,6 +428,13 @@ def get_admin_subscriptions_keyboard(language: str = 'ru') -> InlineKeyboardMark
     )
 
 
+class PromoCodeGroupsPage(CallbackData, prefix='pcgroups'):
+    promo_id: int = Field(
+        default=0, ge=0, le=2_147_483_647
+    )  # Zero opens group management, otherwise selects a group for the code.
+    page: int = Field(default=0, ge=0, le=214_748_364)
+
+
 def get_admin_promocodes_keyboard(language: str = 'ru') -> InlineKeyboardMarkup:
     texts = get_texts(language)
 
@@ -445,6 +454,7 @@ def get_admin_promocodes_keyboard(language: str = 'ru') -> InlineKeyboardMarkup:
                     callback_data='admin_promo_general_stats',
                 )
             ],
+            [InlineKeyboardButton(text=texts.t('ADMIN_CODE_GROUPS'), callback_data=PromoCodeGroupsPage().pack())],
             [InlineKeyboardButton(text=texts.BACK, callback_data='admin_submenu_promo')],
         ]
     )

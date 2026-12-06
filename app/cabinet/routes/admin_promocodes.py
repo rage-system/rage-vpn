@@ -580,7 +580,7 @@ async def admin_deactivate_discount_promocode(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, 'User has no active discount')
 
     # If source is a promo code, use the service to properly rollback usage
-    if source and source.startswith('promocode:'):
+    if source and source.startswith(('promocode:', 'rage:')):
         from app.services.promocode_service import PromoCodeService
 
         service = PromoCodeService()

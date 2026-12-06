@@ -20,6 +20,7 @@ from app.database.crud.promocode import (
 )
 from app.database.models import PromoCodeType, User
 from app.keyboards.admin import (
+    PromoCodeGroupsPage,
     get_admin_pagination_keyboard,
     get_admin_promocodes_keyboard,
     get_promocode_type_keyboard,
@@ -512,6 +513,17 @@ async def show_promocode_edit_menu(callback: types.CallbackQuery, db_user: User,
                 )
             ],
         )
+
+    texts = get_texts(db_user.language)
+    group_name = promo.redemption_group.name if promo.redemption_group else texts.t('ADMIN_CODE_GROUP_NONE')
+    keyboard.append(
+        [
+            types.InlineKeyboardButton(
+                text=texts.t('ADMIN_CODE_GROUP_CURRENT').format(name=group_name),
+                callback_data=PromoCodeGroupsPage(promo_id=promo.id).pack(),
+            )
+        ]
+    )
 
     keyboard.extend(
         [
@@ -1724,6 +1736,9 @@ async def show_general_promocode_stats(callback: types.CallbackQuery, db_user: U
 
 
 def register_handlers(dp: Dispatcher):
+    from . import promocode_groups
+
+    promocode_groups.register_handlers(dp)
     dp.callback_query.register(show_promocodes_menu, F.data == 'admin_promocodes')
     dp.callback_query.register(show_promocodes_list, F.data == 'admin_promo_list')
     dp.callback_query.register(show_promocodes_list_page, F.data.startswith('admin_promo_list_page_'))

@@ -87,6 +87,7 @@ from app.database.models import (
     PollResponse,
     PrivacyPolicy,
     PromoCode,
+    PromoCodeRedemptionGroup,
     PromoCodeUse,
     PromoGroup,
     PromoOfferLog,
@@ -227,6 +228,7 @@ class BackupService:
             PromoGroup,
             Tariff,  # Tariff должен быть ДО Subscription из-за FK
             User,
+            PromoCodeRedemptionGroup,
             PromoCode,
             WelcomeText,
             UserMessage,
@@ -1773,6 +1775,7 @@ class BackupService:
             'welcome_texts',
             'subscriptions',
             'promocodes',
+            'promocode_redemption_groups',
             # --- RBAC / Admin (FK → users, must be before users) ---
             'access_policies',
             'user_roles',

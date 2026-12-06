@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -11,11 +12,13 @@ from app.database.crud.promocode import (
     create_promocode_use,
     get_active_discount_promocode_for_user,
     get_promocode_by_code,
+    reserve_grouped_promocode_use,
+    used_code_in_group,
 )
 from app.database.crud.subscription import extend_subscription, get_subscription_by_user_id
 from app.database.crud.user import add_user_balance, get_user_by_id
 from app.database.crud.user_promo_group import add_user_to_promo_group, has_user_promo_group
-from app.database.models import PromoCode, PromoCodeType, PromoCodeUse, Subscription, SubscriptionStatus, User
+from app.database.models import PromoCode, PromoCodeType, PromoCodeUse, Subscription, SubscriptionStatus, User, _aware
 from app.services.remnawave_service import RemnaWaveService
 from app.services.subscription_service import SubscriptionService
 
@@ -34,7 +37,7 @@ class _SelectSubscriptionRequired(Exception):
 
 async def _legacy_promo_terms(db, user, promo, now):
     """Evaluate the original recipient, saved expiry and campaign grant under the promo lock."""
-    from app.database.models import ImportedPromoGrant, _aware
+    from app.database.models import ImportedPromoGrant
 
     terms = promo.legacy_terms
     grant = await db.get(ImportedPromoGrant, (promo.id, user.id))
@@ -125,8 +128,6 @@ class PromoCodeService:
                     return {'success': False, 'error': 'used'}
                 if not promocode.is_active:
                     return {'success': False, 'error': 'inactive'}
-                from app.database.models import _aware
-
                 now = datetime.now(UTC)
                 aware_from = _aware(promocode.valid_from)
                 if aware_from is not None and aware_from > now:
@@ -169,6 +170,9 @@ class PromoCodeService:
             )
             traffic_context = None
             if promocode.type == PromoCodeType.BALANCE_AND_DAYS.value and (promocode.traffic_gb or 0) > 0:
+                group_id = getattr(promocode, 'redemption_group_id', None)
+                if group_id is not None and await db.scalar(select(used_code_in_group(user_id, group_id))):
+                    return {'success': False, 'error': 'promocode_group_used'}
                 # Migration uses its own durable transactions: run before claiming
                 # the promo slot or changing days/balance in this transaction.
                 try:
@@ -192,8 +196,6 @@ class PromoCodeService:
             # Consistent User → PromoCode lock order, including non-traffic
             # codes, prevents a concurrent balance code from inverting the
             # accounting preflight's User lock while claiming the same promo.
-            from sqlalchemy import select
-
             await db.execute(select(User.id).where(User.id == user_id).with_for_update())
             await db.refresh(user, attribute_names=['has_had_paid_subscription', 'balance_kopeks'])
             await db.refresh(promocode, with_for_update=True)
@@ -219,8 +221,6 @@ class PromoCodeService:
                     return {'success': False, 'error': 'used'}
                 if not promocode.is_active:
                     return {'success': False, 'error': 'inactive'}
-                from app.database.models import _aware
-
                 valid_from = _aware(promocode.valid_from)
                 error = 'not_yet_valid' if valid_from and valid_from > datetime.now(UTC) else 'expired'
                 return {'success': False, 'error': error}
@@ -236,9 +236,14 @@ class PromoCodeService:
             balance_before_kopeks = user.balance_kopeks
 
             # Резервируем запись использования ДО применения эффектов (защита от race condition)
-            promo_use = await create_promocode_use(db, promocode.id, user_id)
-            if promo_use is None:
-                return {'success': False, 'error': 'already_used_by_user'}
+            if getattr(promocode, 'redemption_group_id', None) is not None:
+                promo_use = await reserve_grouped_promocode_use(db, promocode, user_id)
+                if promo_use is None:
+                    return {'success': False, 'error': 'promocode_group_used'}
+            else:
+                promo_use = await create_promocode_use(db, promocode.id, user_id)
+                if promo_use is None:
+                    return {'success': False, 'error': 'already_used_by_user'}
             promo_use_id = promo_use.id
             promocode_id = promocode.id
 
@@ -962,35 +967,46 @@ class PromoCodeService:
             if not user:
                 return {'success': False, 'error': 'user_not_found'}
 
+            # Serialize cancellation with redemptions and payments consuming the discount.
+            await db.refresh(
+                user,
+                ['promo_offer_discount_percent', 'promo_offer_discount_source', 'promo_offer_discount_expires_at'],
+                with_for_update=True,
+            )
             current_discount = getattr(user, 'promo_offer_discount_percent', 0) or 0
             source = getattr(user, 'promo_offer_discount_source', None)
 
-            if current_discount <= 0 or not source or not source.startswith('promocode:'):
+            if current_discount <= 0 or not source or not source.startswith(('promocode:', 'rage:')):
                 return {'success': False, 'error': 'no_active_discount_promocode'}
 
-            expires_at = getattr(user, 'promo_offer_discount_expires_at', None)
+            expires_at = _aware(getattr(user, 'promo_offer_discount_expires_at', None))
             # Если скидка уже истекла по времени -- тоже нечего деактивировать
             if expires_at is not None and expires_at <= datetime.now(UTC):
                 # Просто зачистим протухшие данные
                 user.promo_offer_discount_percent = 0
                 user.promo_offer_discount_source = None
                 user.promo_offer_discount_expires_at = None
+                if source.startswith('rage:'):
+                    user.imported_offer_periods = None
                 user.updated_at = datetime.now(UTC)
                 await db.commit()
                 return {'success': False, 'error': 'discount_already_expired'}
 
             promocode, promo_use = await get_active_discount_promocode_for_user(db, user_id)
 
-            deactivated_code = source.split(':', 1)[1]
+            deactivated_code = promocode.code if promocode else source.split(':', 1)[1]
 
             # 1. Сбрасываем скидку на пользователе
             user.promo_offer_discount_percent = 0
             user.promo_offer_discount_source = None
             user.promo_offer_discount_expires_at = None
+            if source.startswith('rage:'):
+                user.imported_offer_periods = None
             user.updated_at = datetime.now(UTC)
 
             # 2. Откатываем использование промокода (если нашли запись)
             if promocode and promo_use:
+                await db.refresh(promocode, with_for_update=True)
                 await db.delete(promo_use)
                 if promocode.current_uses > 0:
                     promocode.current_uses -= 1

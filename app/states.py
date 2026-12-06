@@ -77,6 +77,7 @@ class AdminStates(StatesGroup):
     editing_user_restriction_reason = State()
 
     creating_promocode = State()
+    naming_promocode_group = State()
     setting_promocode_type = State()
     setting_promocode_value = State()
     setting_promocode_uses = State()

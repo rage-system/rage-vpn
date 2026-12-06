@@ -234,6 +234,7 @@ async def _process_code(message, db_user, state, db, code, *, from_link=False):
             'not_yet_valid': texts.t('PROMOCODE_NOT_YET_VALID', '❌ Промокод ещё не начал действовать'),
             'used': texts.PROMOCODE_USED,
             'already_used_by_user': texts.PROMOCODE_USED,
+            'promocode_group_used': texts.t('PROMOCODE_GROUP_USED'),
             'user_not_found': texts.t('PROMOCODE_USER_NOT_FOUND', '❌ Пользователь не найден'),
             'not_first_purchase': texts.t(
                 'PROMOCODE_NOT_FIRST_PURCHASE', '❌ Этот промокод доступен только для первой покупки'
@@ -305,7 +306,9 @@ async def handle_promo_subscription_select(
             )
     else:
         error_text = texts.PROMOCODE_INVALID
-        if result.get('error') == 'subscription_not_found':
+        if result.get('error') == 'promocode_group_used':
+            error_text = texts.t('PROMOCODE_GROUP_USED')
+        elif result.get('error') == 'subscription_not_found':
             error_text = texts.t('PROMOCODE_SUBSCRIPTION_NOT_FOUND', '❌ Подписка не найдена')
         if callback.message:
             await callback.message.edit_text(error_text, reply_markup=get_back_keyboard(db_user.language))

@@ -7062,5 +7062,19 @@
   "RAGE_WELCOME": "— Подключение в несколько шагов\n— На телефоне или компьютере",
   "RAGE_ACCESS_UNTIL": "Доступ действует до: {end}",
   "RAGE_TRIAL_INVITE": "🎁 Попробуй {days} бесплатно, без карты. Жми кнопку ниже.",
-  "RAGE_TRIAL_BUTTON": "🎁 Попробовать {days} бесплатно"
+  "RAGE_TRIAL_BUTTON": "🎁 Попробовать {days} бесплатно",
+  "ADMIN_CODE_GROUPS": "Группы",
+  "ADMIN_CODE_GROUPS_INFO": "Группы промокодов\n\nПользователь может использовать один код из каждой группы. Учитываются и прежние активации кодов, которые сейчас входят в группу.",
+  "ADMIN_CODE_GROUP_CURRENT": "Группа: {name}",
+  "ADMIN_CODE_GROUP_NONE": "Без группы",
+  "ADMIN_CODE_GROUP_PICK": "Выберите группу для промокода <code>{code}</code>.",
+  "ADMIN_CODE_GROUP_CREATE": "Создать группу",
+  "ADMIN_CODE_GROUPS_EMPTY": "Групп пока нет.",
+  "ADMIN_CODE_GROUP_MISSING": "Группа не найдена.",
+  "ADMIN_CODE_GROUP_NO_MEMBERS": "В этой группе пока нет промокодов. Добавьте код в группу через его редактирование.",
+  "ADMIN_CODE_GROUP_INPUT": "Введите название группы одной строкой, от 1 до 64 символов.",
+  "ADMIN_CODE_GROUP_DUPLICATE": "Группа с таким названием уже есть. Введите другое название.",
+  "ADMIN_CODE_GROUP_CREATED": "Группа «{name}» создана. Теперь её можно выбрать при редактировании промокода.",
+  "ADMIN_CODE_GROUP_SAVED": "Промокод <code>{code}</code>\nГруппа: {name}",
+  "PROMOCODE_GROUP_USED": "Вы уже использовали промокод из этой группы."
 }

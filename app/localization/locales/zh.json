@@ -7062,5 +7062,19 @@
   "RAGE_WELCOME": "— 只需几步即可连接\n— 支持手机和电脑",
   "RAGE_ACCESS_UNTIL": "有效期至：{end}",
   "RAGE_TRIAL_INVITE": "🎁 免费试用 {days}，无需银行卡。",
-  "RAGE_TRIAL_BUTTON": "🎁 免费试用 {days}"
+  "RAGE_TRIAL_BUTTON": "🎁 免费试用 {days}",
+  "ADMIN_CODE_GROUPS": "分组",
+  "ADMIN_CODE_GROUPS_INFO": "优惠码分组\n\n每位用户在每个分组中只能使用一个优惠码。当前组内优惠码的历史使用记录也会计入。",
+  "ADMIN_CODE_GROUP_CURRENT": "分组：{name}",
+  "ADMIN_CODE_GROUP_NONE": "不分组",
+  "ADMIN_CODE_GROUP_PICK": "请选择优惠码 <code>{code}</code> 的分组。",
+  "ADMIN_CODE_GROUP_CREATE": "创建分组",
+  "ADMIN_CODE_GROUPS_EMPTY": "暂无分组。",
+  "ADMIN_CODE_GROUP_MISSING": "找不到该分组。",
+  "ADMIN_CODE_GROUP_NO_MEMBERS": "此分组暂无优惠码。可在编辑优惠码时将其加入分组。",
+  "ADMIN_CODE_GROUP_INPUT": "请输入单行分组名称，长度为 1 至 64 个字符。",
+  "ADMIN_CODE_GROUP_DUPLICATE": "分组名称已存在，请输入其他名称。",
+  "ADMIN_CODE_GROUP_CREATED": "已创建分组“{name}”。现在可以在编辑优惠码时选择它。",
+  "ADMIN_CODE_GROUP_SAVED": "优惠码 <code>{code}</code>\n分组：{name}",
+  "PROMOCODE_GROUP_USED": "您已使用过此分组中的优惠码。"
 }
