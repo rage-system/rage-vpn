@@ -106,3 +106,13 @@ def test_bad_max_keeps_base_purchase_without_enabling_selector():
 
 def test_missing_selection_preserves_default_purchase():
     assert resolve_purchase_device_selection(tariff(), None, None).effective_limit == 1
+
+
+def test_rage_rejects_one_even_for_old_single_device_subscription(monkeypatch):
+    monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+    sub = SimpleNamespace(tariff_id=7, device_limit=1, is_trial=False)
+    for target in (None, sub):
+        result = resolve_purchase_device_selection(tariff(), target, None, allow_renewal_selection=True)
+        assert result.effective_limit == result.min_limit == 2
+        with pytest.raises(DeviceSelectionError, match='invalid_device_limit'):
+            resolve_purchase_device_selection(tariff(), target, 1, allow_renewal_selection=True)

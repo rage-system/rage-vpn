@@ -6,7 +6,8 @@ from secrets import token_hex
 
 from app.config import settings
 from app.database.crud.user import lock_user_for_pricing
-from app.services.rage_device_order import RageDeviceOrder, open_device_invoice
+from app.services.rage_device_order import RageDeviceOrder, conflicting_device_invoice, pay_device_rewards
+from app.services.rage_device_terms import validate_device_terms
 from app.services.rage_tariff_order import create_invoice, payment_options
 from app.services.tariff_purchase_devices import prorated_device_price
 from app.services.user_cart_service import user_cart_service
@@ -25,9 +26,7 @@ async def show_device_payment(callback, db, state, user, sub, tariff, target, pr
     if not quote.matches(user, sub):
         screen = stale()
     else:
-        methods = {
-            k: v for k, v in (await payment_options(db, user, price)).items() if k.startswith(('freekassa', 'platega_'))
-        }
+        methods = await payment_options(db, user, price)
         await state.update_data(
             rage_device_quote={
                 'terms': asdict(quote),
@@ -67,28 +66,40 @@ async def pay_for_devices(action, user, db, state):
     tariff = sub.tariff
     if not tariff or tariff.is_daily or settings.is_multi_tariff_enabled():
         return stale()
+    try:
+        await validate_device_terms(db, sub)
+    except ValueError:
+        return Screen(
+            'Для докупки нужно сверить ранее оплаченные места. Обратитесь в поддержку.', [[support()], back('devices')]
+        )
     maximum = tariff.max_device_limit or settings.MAX_DEVICES_LIMIT
     if (
         not tariff.device_price_kopeks
         or (maximum and order.device_limit > maximum)
-        or prorated_device_price(user, sub, order.device_limit, tariff.device_limit, tariff.device_price_kopeks)[0]
-        != order.amount
+        or prorated_device_price(user, sub, order.device_limit, tariff, tariff.device_price_kopeks)[0] != order.amount
         or parts[2] not in await payment_options(db, user, order.amount)
     ):
         return Screen('Условия докупки изменились. Выберите количество ещё раз.', [back('devices')])
     if not await mutate_fsm_if_current(state, current_state, data, updates={'rage_device_quote': None}):
         return stale()
-    existing = await open_device_invoice(db, order)
+    existing = await conflicting_device_invoice(db, order)
     if existing is not None:
         action = status_action(existing)
         # Release the buyer before status reconciliation takes the payment lock.
         await db.commit()
         screen = await payment_status(action, user, db)
-        screen.text = 'У вас уже есть счёт на докупку устройств.\n\n' + screen.text
+        screen.text = 'У вас уже есть счёт на изменение подписки.\n\n' + screen.text
         return screen
     cart = await user_cart_service.get_user_cart(user.id)
     if cart and cart.get('cart_mode') == 'add_devices' and cart.get('subscription_id') == sub.id:
         if not await user_cart_service.delete_processed_cart(user.id, cart):
             return stale()
+    if parts[2] in {'free', 'rewards'}:
+        if await pay_device_rewards(db, user, order):
+            return Screen(
+                f'✅ Доступно устройств: {order.device_limit}. Списано вознаграждений: {money(order.amount)}.',
+                [back('devices')],
+            )
+        return stale()
     payment = await create_invoice(db, order, user, parts[2])
     return await payment_status(status_action(payment), user, db)

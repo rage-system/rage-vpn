@@ -35,7 +35,7 @@ class RageDeviceOrder:
         return bool(
             sub
             and self.kind == 'add_devices'
-            and self.amount > 0
+            and self.amount >= 0
             and self.user_id == user.id == sub.user_id
             and user.status == 'active'
             and not user.restriction_subscription
@@ -48,8 +48,7 @@ class RageDeviceOrder:
             and sub.remnawave_id == self.panel_id == user.remnawave_id
             and self.panel_id
             and sub.remnawave_short_uuid
-            and sub.status == 'active'
-            and not sub.is_trial
+            and sub.status in {'active', 'trial'}
             and sub.end_date > datetime.now(UTC)
             and sub.end_date.isoformat() == self.end_date
             and sub.device_limit == self.old_limit
@@ -57,15 +56,22 @@ class RageDeviceOrder:
         )
 
 
-async def open_device_invoice(db, order):
-    """The caller holds the buyer lock. Only one open add-on invoice per subscription."""
+async def conflicting_device_invoice(db, order):
+    """Two invoices must not compete to replace the same device limit."""
+    if not order.subscription_id:
+        return None
     for model in (PlategaPayment, FreekassaPayment):
         terms = model.metadata_json['order']
         statement = (
             select(model)
             .where(
                 model.user_id == order.user_id,
-                terms['kind'].as_string() == 'add_devices',
+                or_(
+                    order.kind == 'add_devices',
+                    terms['kind'].as_string() == 'add_devices',
+                    getattr(order, 'previous_device_limit', None) not in (None, order.device_limit),
+                    terms['previous_device_limit'].as_integer() != terms['device_limit'].as_integer(),
+                ),
                 terms['subscription_id'].as_integer() == order.subscription_id,
                 or_(
                     model.status == 'paid_waiting',
@@ -81,6 +87,63 @@ async def open_device_invoice(db, order):
     return None
 
 
+async def pay_device_rewards(db, user, order):
+    """Locked buyer. Persist wallet, paid limit and pending panel sync in one commit."""
+    from app.database.crud.user import subtract_user_balance
+    from app.services.rage_device_terms import update_term_limit
+    from app.services.referral_withdrawal_service import REWARD_PREFIX, referral_withdrawal_service
+    from app.services.remnawave_retry_queue import remnawave_retry_queue
+
+    sub = await db.scalar(
+        select(Subscription)
+        .where(Subscription.id == order.subscription_id, Subscription.user_id == user.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not order.matches(user, sub):
+        return False
+    external = REWARD_PREFIX + order.token
+    from app.database.models import Transaction
+
+    if await db.scalar(
+        select(Transaction.id).where(
+            Transaction.external_id == external, Transaction.payment_method == PaymentMethod.BALANCE.value
+        )
+    ):
+        return False
+    stats = await referral_withdrawal_service.get_referral_balance_stats(db, user.id)
+    if stats['available_referral'] < order.amount or not await subtract_user_balance(
+        db, user, order.amount, order.description, commit=False
+    ):
+        return False
+    await update_term_limit(db, sub, sub.device_limit, order.device_limit)
+    sub.device_limit = order.device_limit
+    sub.pending_panel_expire_at = sub.end_date
+    transaction = await create_transaction(
+        db,
+        user.id,
+        TransactionType.SUBSCRIPTION_PAYMENT,
+        order.amount,
+        order.description,
+        payment_method=PaymentMethod.BALANCE,
+        external_id=external,
+        commit=False,
+    )
+    await db.commit()
+    remnawave_retry_queue.enqueue(sub.id, user.id, action='update')
+    await emit_transaction_side_effects(
+        db,
+        transaction,
+        amount_kopeks=order.amount,
+        user_id=user.id,
+        type=TransactionType.SUBSCRIPTION_PAYMENT,
+        payment_method=PaymentMethod.BALANCE,
+        external_id=external,
+        description=order.description,
+    )
+    return True
+
+
 async def fulfil_device_order(db, user, order, payment):
     from app.services.rage_tariff_order import credit_inviter
 
@@ -90,7 +153,14 @@ async def fulfil_device_order(db, user, order, payment):
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if not order.matches(user, sub):
+    if order.amount <= 0 or not order.matches(user, sub):
+        return False
+
+    from app.services.rage_device_terms import update_term_limit, validate_device_terms
+
+    try:
+        await validate_device_terms(db, sub)
+    except ValueError:
         return False
 
     # The receipt is already durably paid_waiting. An ambiguous PATCH or failed SQL commit can
@@ -128,6 +198,7 @@ async def fulfil_device_order(db, user, order, payment):
     pg = isinstance(payment, PlategaPayment)
     method = PaymentMethod.PLATEGA if pg else PaymentMethod.FREEKASSA
     external = payment.platega_transaction_id if pg else payment.order_id
+    await update_term_limit(db, sub, sub.device_limit, order.device_limit)
     sub.device_limit = order.device_limit
     transaction = await create_transaction(
         db,

@@ -447,6 +447,7 @@ class SubscriptionRenewalService:
                 paid_trial_conversion=was_trial,
                 paid_traffic_reset=settings.RESET_TRAFFIC_ON_PAYMENT or was_trial,
                 commit=False,
+                **({'device_term_purchase': True} if settings.RAGE_CHAT_NAVIGATION else {}),
                 **conversion_terms,
             )
             transaction = await create_transaction(

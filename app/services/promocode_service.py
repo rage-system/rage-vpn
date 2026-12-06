@@ -648,10 +648,11 @@ class PromoCodeService:
             # status on its own (and never touches is_trial when called without a
             # tariff_id), so the promo days still apply while the subscription
             # correctly stays a trial and remains gated out of auto-renewal.
+            device_terms = {'device_term_purchase': False} if settings.RAGE_CHAT_NAVIGATION else {}
             if traffic_context is not None:
-                await extend_subscription(db, target_sub, promocode.subscription_days, commit=False)
+                await extend_subscription(db, target_sub, promocode.subscription_days, commit=False, **device_terms)
             else:
-                await extend_subscription(db, target_sub, promocode.subscription_days)
+                await extend_subscription(db, target_sub, promocode.subscription_days, **device_terms)
                 if getattr(promocode, 'legacy_code_hash', None) and not target_sub.remnawave_id:
                     panel_result = await self.subscription_service.sync_remnawave_user(db, target_sub)
                 else:
@@ -845,7 +846,12 @@ class PromoCodeService:
 
             if existing_same_tariff_sub:
                 # User already has this tariff — extend it
-                await extend_subscription(db, existing_same_tariff_sub, trial_days)
+                await extend_subscription(
+                    db,
+                    existing_same_tariff_sub,
+                    trial_days,
+                    **({'device_term_purchase': False} if settings.RAGE_CHAT_NAVIGATION else {}),
+                )
                 panel_result = await self.subscription_service.update_remnawave_user(db, existing_same_tariff_sub)
                 await self._refresh_after_panel_call(db, user, promocode, existing_same_tariff_sub, panel_result)
 

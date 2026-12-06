@@ -93,8 +93,7 @@ async def device_screen(action, user, state, db):
     tariff = sub.tariff
     if (
         renewable(user)
-        and sub.actual_status == 'active'
-        and not sub.is_trial
+        and sub.actual_status in {'active', 'trial'}
         and sub.device_limit
         and tariff
         and tariff.device_price_kopeks

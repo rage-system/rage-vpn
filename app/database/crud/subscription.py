@@ -1295,6 +1295,7 @@ async def extend_subscription(
     paid_traffic_reset: bool | None = None,
     commit: bool = True,
     provider_charge: bool = False,
+    device_term_purchase: bool | None = None,
 ) -> Subscription:
     """Продлевает подписку на указанное количество дней.
 
@@ -1313,6 +1314,8 @@ async def extend_subscription(
             (баг #629889).
         paid_trial_conversion: явная покупка после триала без смены тарифа;
             не использовать для бонусов, промокодов или оплаты самого пробника.
+        device_term_purchase: True extends purchased places, False grants base places only.
+            None retains the caller’s existing device terms.
         reset_used_traffic: решение вызывающего, обнулять ли израсходованный
             трафик при переданном ``traffic_limit_gb``. Вызывающий тем же решением
             сбрасывает (или нет) счётчик в панели — иначе бот показывает расход 0,
@@ -1329,6 +1332,8 @@ async def extend_subscription(
     # Повторный lock в той же транзакции — noop (SubscriptionRenewalService уже мог
     # взять lock через with_for_update).
     await _lock_subscription_row(db, subscription)
+    if settings.RAGE_CHAT_NAVIGATION and device_term_purchase is not None:
+        await db.refresh(subscription, ['device_limit', 'end_date'])
     if not provider_charge:
         from app.services.cispay_recurrent_guard import has_live_cispay
         from app.services.payhot_recurrent_guard import CONFLICT_MESSAGE, has_live_payhot
@@ -1346,6 +1351,13 @@ async def extend_subscription(
         from app.services.grace_access_echo import undo_grace_overlay_echo
 
         await undo_grace_overlay_echo(db, subscription)
+
+    term_tariff = None
+    if settings.RAGE_CHAT_NAVIGATION and device_term_purchase is not None and days > 0 and subscription.tariff_id:
+        from app.database.models import Tariff
+
+        term_tariff = await db.get(Tariff, tariff_id or subscription.tariff_id)
+        old_limit, old_end = subscription.device_limit, subscription.end_date
 
     logger.info('🔄 Продление подписки', subscription_id=subscription.id, days=days)
     logger.info(
@@ -1558,6 +1570,16 @@ async def extend_subscription(
             # Активная подписка в режиме тарифов — сохраняем purchased_traffic_gb и traffic_reset_at
             logger.info('🔄 Сбрасываем использованный трафик, докупленный сохранен (режим тарифов)')
 
+    if term_tariff and not term_tariff.is_daily and term_tariff.device_limit and old_limit:
+        from app.services.rage_device_terms import renew_device_terms
+
+        selected = (
+            (old_limit if device_limit is None else device_limit) if device_term_purchase else term_tariff.device_limit
+        )
+        if selected:
+            device_limit = await renew_device_terms(
+                db, subscription, old_limit, old_end, term_tariff.device_limit, selected, days, current_time
+            )
     if device_limit is not None:
         old_devices = subscription.device_limit
         subscription.device_limit = device_limit

@@ -4186,7 +4186,7 @@ class PromoOfferTemplate(Base):
 
 
 class ImportedDeviceSeat(Base):
-    """Independent legacy slots included in the subscription's original panel limit."""
+    """Independent migrated and purchased device entitlements and pending HWID trims."""
 
     __tablename__ = 'imported_device_seats'
     __table_args__ = (UniqueConstraint('subscription_id', 'slot'),)

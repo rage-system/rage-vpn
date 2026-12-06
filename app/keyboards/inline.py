@@ -2991,6 +2991,7 @@ def get_change_devices_keyboard(
     back_callback: str = 'subscription_settings',
 ) -> InlineKeyboardMarkup:
     from app.config import settings
+    from app.utils.pricing_utils import prorated_charge_for_days
 
     texts = get_texts(language)
 
@@ -2998,10 +2999,9 @@ def get_change_devices_keyboard(
     if subscription_end_date:
         now = datetime.now(UTC)
         days_left = max(1, math.ceil((subscription_end_date - now).total_seconds() / 86400))
-        price_multiplier = days_left / 30
         period_text = f' (за {days_left} дн.)' if days_left > 1 else ' (за 1 день)'
     else:
-        price_multiplier = 1
+        days_left = 30
         period_text = ''
 
     # Используем цену из тарифа если есть, иначе глобальную настройку
@@ -3033,6 +3033,9 @@ def get_change_devices_keyboard(
     start_range = max(min_devices, min(current_devices - 3, max_devices - 6))
     end_range = min(max_devices + 1, max(current_devices + 4, 7))
 
+    if settings.RAGE_CHAT_NAVIGATION and back_callback == 'devices':
+        start_range = max(start_range, current_devices + 1)
+
     for devices_count in range(start_range, end_range):
         if devices_count == current_devices:
             emoji = '✅'
@@ -3051,10 +3054,9 @@ def get_change_devices_keyboard(
                     price_per_month,
                     discount_percent,
                 )
-                total_price = int(discounted_per_month * price_multiplier)
-                total_price = max(100, total_price)  # Минимум 1 рубль
+                total_price = prorated_charge_for_days(discounted_per_month, days_left)
                 price_text = f' (+{total_price // 100}₽{period_text})'
-                total_discount = int(discount_per_month * price_multiplier)
+                total_discount = discount_per_month * days_left // 30
                 if discount_percent > 0 and total_discount > 0:
                     price_text += f' (скидка {discount_percent}%: -{total_discount // 100}₽)'
                 action_text = ''

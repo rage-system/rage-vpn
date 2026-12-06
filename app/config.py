@@ -1241,6 +1241,16 @@ class Settings(BaseSettings):
     ETOPLATEZHI_CARD_DISPLAY_NAME: str = 'Карта (Etoplatezhi)'
 
     RAGE_CHAT_NAVIGATION: bool = False
+    # Discount on the device component of a prepaid period. Standalone add-ons use the daily rate.
+    RAGE_DEVICE_PERIOD_DISCOUNTS: dict[int, int] = {90: 10, 180: 15}
+
+    @field_validator('RAGE_DEVICE_PERIOD_DISCOUNTS')
+    @classmethod
+    def validate_device_period_discounts(cls, values: dict[int, int]) -> dict[int, int]:
+        if any(days < 1 or not 0 <= percent <= 100 for days, percent in values.items()):
+            raise ValueError('Device period discounts require positive days and percentages from 0 to 100')
+        return values
+
     RAGE_CUSTOM_EMOJI_ENABLED: bool = False
     RAGE_PAYMENT_RECEIPTS_ENABLED: bool | None = None
     RAGE_CLIENT_IMPORT_ENABLED: bool = False

@@ -45,12 +45,12 @@ class DeviceLimitReconciliationError(RemnaWaveAPIError):
     """The panel cap was written, but registered devices still need reconciliation."""
 
 
-async def _enforce_registered_device_limit(api, panel_user_id: int, limit: int | None) -> None:
+async def enforce_registered_device_limit(api, panel_user_id: int, limit: int | None) -> None:
     """A panel cap only rejects NEW HWIDs; reconcile old registrations as well.
 
     Always recheck finite caps, even when PATCH repeats the same value: an earlier
     PATCH may have succeeded while device deletion failed. Keep the most recently
-    active registrations; never touch unlimited accounts or another panel user.
+    active registrations in Bedolaga, or the oldest registrations under Rage rules.
 
     This is a point-in-time reconciliation, not an atomic admission guarantee:
     Remnawave 3.4.3 can recreate deleted HWIDs in delayed metadata upsert jobs.
@@ -90,14 +90,25 @@ async def _enforce_registered_device_limit(api, panel_user_id: int, limit: int |
                 continue
         return datetime.min.replace(tzinfo=UTC), row['hwid']
 
-    excess = sorted(registered, key=last_activity, reverse=True)[limit:]
+    if settings.RAGE_CHAT_NAVIGATION:
+        # Rage retains the first registered devices when a paid seat expires.
+        try:
+            ordered = sorted(registered, key=lambda row: (datetime.fromisoformat(row['createdAt']), row['hwid']))
+        except (KeyError, ValueError, TypeError) as error:
+            raise DeviceLimitReconciliationError('Cannot determine HWID registration order') from error
+        excess = reversed(ordered[limit:])
+    else:
+        excess = sorted(registered, key=last_activity, reverse=True)[limit:]
     for row in excess:
         if not await api.remove_device(panel_user_id, row['hwid']):
             raise DeviceLimitReconciliationError('HWID limit reconciliation failed: device removal not confirmed')
     if len(await devices()) > limit:
         raise DeviceLimitReconciliationError('HWID limit reconciliation incomplete; retry required')
     logger.info(
-        'Reconciled registered HWID device limit', panel_user_id=panel_user_id, limit=limit, removed=len(excess)
+        'Reconciled registered HWID device limit',
+        panel_user_id=panel_user_id,
+        limit=limit,
+        removed=len(registered) - limit,
     )
 
 
@@ -147,7 +158,7 @@ async def _update_with_device_limit(api, update, **kwargs):
     panel_user = await _write_with_current_squads(api, update, **kwargs)
     if panel_user is not None:
         try:
-            await _enforce_registered_device_limit(api, kwargs['user_id'], kwargs.get('hwid_device_limit'))
+            await enforce_registered_device_limit(api, kwargs['user_id'], kwargs.get('hwid_device_limit'))
         except DeviceLimitReconciliationError:
             raise
         except Exception as error:

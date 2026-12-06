@@ -111,6 +111,7 @@ async def calculate_purchase_quote(
     selected_device_limit: int | None = None,
     traffic_gb: int | None = None,
     now: datetime | None = None,
+    allow_renewal_selection: bool = False,
 ) -> PurchaseQuote:
     """Calculate validated terms; callers enforce availability and target ownership.
 
@@ -125,7 +126,9 @@ async def calculate_purchase_quote(
         raise PurchaseQuoteError('invalid_period')
     validate_purchase_duration(period_days, subscription, now=now)
 
-    devices = resolve_purchase_device_selection(tariff, subscription, selected_device_limit)
+    devices = resolve_purchase_device_selection(
+        tariff, subscription, selected_device_limit, allow_renewal_selection=allow_renewal_selection
+    )
     custom_traffic = None
     traffic_limit = tariff.traffic_limit_gb
     if traffic_gb is not None:

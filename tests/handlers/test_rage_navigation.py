@@ -773,3 +773,31 @@ def test_device_names_with_partial_or_missing_metadata():
         'platform': '',
         'client': '',
     }
+
+
+@pytest.mark.parametrize('status', [None, 'trial', 'active', 'expired'])
+async def test_device_stepper_and_period_share_screen_with_floor_of_two(status, state, monkeypatch):
+    user, tariff = account(status)
+    if user.subscription:
+        user.subscription.device_limit = 2
+    monkeypatch.setattr(checkout, 'get_tariffs_for_user', AsyncMock(return_value=[tariff]))
+    create = AsyncMock()
+    monkeypatch.setattr(checkout, 'create_invoice', create)
+    form = await checkout.renewal('acct:renew', tap('test'), user, None, state)
+
+    def buttons(screen):
+        return {b.text: b.callback_data for row in screen.rows for b in row}
+
+    at_two = buttons(form)
+    assert '−' not in at_two and 'Устройства: 2' in at_two and '+' in at_two and '90 дн.' in at_two
+    at_three = buttons(await checkout.renewal(at_two['+'], tap('test'), user, None, state))
+    assert at_three['−'] == 'rage:quote:1:30:2'
+    at_ninety = buttons(await checkout.renewal(at_three['90 дн.'], tap('test'), user, None, state))
+    assert at_ninety['−'] == 'rage:quote:1:90:2' and 'Устройства: 3' in at_ninety
+    again = buttons(await checkout.renewal(at_ninety['−'], tap('test'), user, None, state))
+    assert '−' not in again and 'Устройства: 2' in again and again['+'] == 'rage:quote:1:90:3'
+    at_max = buttons(await checkout.renewal('rage:quote:1:90:10', tap('test'), user, None, state))
+    assert '+' not in at_max and '−' in at_max
+    for invalid in [0, 1, 11]:
+        assert 'устарела' in (await checkout.renewal(f'rage:quote:1:90:{invalid}', tap('test'), user, None, state)).text
+    create.assert_not_awaited()

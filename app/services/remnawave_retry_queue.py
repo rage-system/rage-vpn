@@ -46,6 +46,7 @@ class RemnaWaveRetryQueue:
         self._interval = interval_seconds
         self._task: asyncio.Task | None = None
         self._expiry_cursor = 0
+        self._device_term_cursor = 0
 
     def is_processing(self, subscription_id: int) -> bool:
         return subscription_id in self._processing_subscription_ids
@@ -130,6 +131,12 @@ class RemnaWaveRetryQueue:
             logger.warning('Paid traffic reset recovery reached its time budget; continuing expiry delivery')
         except Exception:
             logger.exception('Could not recover paid daily traffic resets; retrying next cycle')
+        from app.services.rage_device_terms import settle_due_device_terms
+
+        try:
+            self._device_term_cursor = await settle_due_device_terms(AsyncSessionLocal, self._device_term_cursor)
+        except Exception as error:
+            logger.warning('Rage device expiry scan deferred', error_type=type(error).__name__)
         await self._recover_pending_expiries()
         if not self._queue:
             return

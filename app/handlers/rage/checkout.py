@@ -12,10 +12,13 @@ from app.database.crud.tariff import get_tariffs_for_user
 from app.database.crud.user import lock_user_for_pricing
 from app.services.checkout_squad_validation import CheckoutSquadsUnavailableError, validate_checkout_squads
 from app.services.cispay_recurrent_guard import has_conflicting_cispay
+from app.services.rage_device_order import conflicting_device_invoice
+from app.services.rage_device_terms import validate_device_terms
 from app.services.rage_tariff_order import RageTariffOrder, create_invoice, fulfill, payment_options
-from app.services.tariff_purchase_devices import DeviceSelectionError, resolve_purchase_device_selection
+from app.services.tariff_purchase_devices import DeviceSelectionError
 from app.services.tariff_purchase_quote import PurchaseQuoteError, calculate_purchase_quote
 from app.utils.fsm_selection import mutate_fsm_if_current
+from app.utils.subscription_utils import resolve_tariff_purchase_device_limit
 
 from .payment import payment_status, status_action
 from .screens import Screen, back, button, expiry, money, renewable, stale, support
@@ -74,16 +77,25 @@ async def renewal(action, callback, user, db, state):
         return Screen(
             'Параметры этого тарифа доступны в каталоге.', [[button('Открыть тарифы', 'tariff_list')], back()]
         )
+    if sub and not sub.is_trial and sub.device_limit == 0 and tariff.device_limit:
+        return Screen(
+            'Для подписки с безлимитом устройств переход на ограниченный тариф требует сверки.', [[support()], back()]
+        )
     periods = sorted(int(p) for p in (tariff.period_prices or {}))
     if not periods:
         return Screen('Для тарифа пока нет доступных периодов.', [[support()], back()])
     period = periods[0] if period is None else period
     try:
-        # A paid renewal preserves paid seats. Zero is also the unlimited device limit.
-        selected = limit if sub is None or sub.is_trial else None
-        if not resolve_purchase_device_selection(tariff, sub, None).selectable:
-            selected = None
-        quote = await calculate_purchase_quote(tariff, user, sub, period_days=period, selected_device_limit=selected)
+        # A callback also carries the count for a fixed tariff. Only a change needs validation.
+        default = resolve_tariff_purchase_device_limit(tariff, sub)
+        quote = await calculate_purchase_quote(
+            tariff,
+            user,
+            sub,
+            period_days=period,
+            selected_device_limit=limit if limit != default else None,
+            allow_renewal_selection=True,
+        )
     except (DeviceSelectionError, PurchaseQuoteError):
         return stale()
     devices = quote.devices
@@ -101,6 +113,14 @@ async def renewal(action, callback, user, db, state):
             return Screen(
                 'Условия заказа изменились. Проверьте стоимость ещё раз.', [[button('Пересчитать', selection)], back()]
             )
+        if sub:
+            try:
+                await validate_device_terms(db, sub)
+            except ValueError:
+                return Screen(
+                    'Для оформления нужно сверить ранее оплаченные места. Обратитесь в поддержку.',
+                    [[support()], back()],
+                )
         options = await payment_options(db, user, pricing.final_total)
         if choosing:
             # Snapshot the displayed routes so an old key cannot select a newly enabled gateway.
@@ -130,6 +150,12 @@ async def renewal(action, callback, user, db, state):
                 return Screen(error.message, [[support()], back()])
         if not await mutate_fsm_if_current(state, form_state, form_data, updates={'rage_quote': None}):
             return stale()
+        if sub and (existing := await conflicting_device_invoice(db, purchase)) is not None:
+            action = status_action(existing)
+            await db.commit()
+            screen = await payment_status(action, user, db)
+            screen.text = 'У вас уже есть счёт на изменение подписки.\n\n' + screen.text
+            return screen
         if method in {'free', 'rewards'}:
             if await fulfill(db, purchase, user):
                 text = '✅ Подписка оформлена.'
@@ -171,17 +197,23 @@ async def renewal(action, callback, user, db, state):
         row = []
         if count > devices.min_limit:
             row.append(button('−', f'rage:quote:{tariff.id}:{period}:{count - 1}'))
-        row.append(button(str(count), 'noop'))
+        row.append(button(f'Устройства: {count}', 'noop'))
         if count < devices.max_limit:
             row.append(button('+', f'rage:quote:{tariff.id}:{period}:{count + 1}'))
         rows.append(row)
+    seat_notice = ''
+    if count > devices.included_limit:
+        seat_notice = f'\nВключено: {devices.included_limit}. Дополнительных мест: {count - devices.included_limit} · {money(pricing.devices_price)} за период до применения промокода.'
+
+    if sub and not sub.is_trial and sub.device_limit and count < sub.device_limit and sub.end_date > now:
+        seat_notice += '\nРанее оплаченные места сохранятся до окончания их срока.'
     rows.append([button('🎟 Ввести промокод', 'rage:quote_promo')])
     label = 'Выбрать способ оплаты' if pricing.final_total else 'Перейти к активации'
     rows.extend([[button(label, f'rage:methods:{token}', style='success')], back()])
     return Screen(
         ('🔄 <b>Продлить подписку</b>' if sub else '🛒 <b>Купить подписку</b>')
         + f'\n\n💎 Тариф: {escape(tariff.name)}\nПериод: {period} дн.\nУстройства: {count or "∞"}\n'
-        f'Цена: {price}\nСрок после оплаты: {expiry(until + timedelta(days=period))}',
+        f'Цена: {price}\nСрок после оплаты: {expiry(until + timedelta(days=period))}{seat_notice}',
         rows,
         'rage-renew.png' if sub else None,
     )

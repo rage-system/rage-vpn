@@ -15,7 +15,7 @@ from app.database.crud import platega
 from app.database.models import PlategaPayment
 from app.services.payment.payer_identity import resolve_user_payer
 from app.services.platega_service import PlategaService
-from app.services.rage_tariff_order import ORDER_TYPE, finish_provider_payment
+from app.services.rage_tariff_order import ORDER_TYPE, finish_provider_payment, same_invoice_terms
 
 
 logger = structlog.get_logger(__name__)
@@ -41,7 +41,7 @@ async def create_invoice(db, order, user, code):
         if (
             meta.get('merchant_id') == service.merchant_id
             and (payment.expires_at or payment.created_at + timedelta(hours=2)) > now
-            and dict(meta['order'], token=order.token) == terms
+            and same_invoice_terms(meta['order'], order)
         ):
             return payment
 

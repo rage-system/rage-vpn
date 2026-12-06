@@ -29,7 +29,9 @@ def calculate_months_from_days(days: int) -> int:
 
 def calculate_period_device_cost(monthly_price: int, extra_devices: int, period_days: int) -> int:
     """Cost in kopeks for a periodic tariff's devices; one priced month is 30 days."""
-    return max(0, monthly_price) * max(0, extra_devices) * max(0, period_days) // 30
+    total = max(0, monthly_price) * max(0, extra_devices) * max(0, period_days)
+    percent = settings.RAGE_DEVICE_PERIOD_DISCOUNTS.get(period_days, 0) if settings.RAGE_CHAT_NAVIGATION else 0
+    return total * (100 - percent) // 3000
 
 
 def calculate_price_per_month(price_kopeks: int, period_days: int) -> int:
@@ -46,6 +48,10 @@ def calculate_price_per_month(price_kopeks: int, period_days: int) -> int:
     return round(price_kopeks * 30 / period_days)
 
 
+def prorated_charge_for_days(monthly_price: int, days: int) -> int:
+    return max(100, monthly_price * days // 30) if monthly_price > 0 else 0
+
+
 def calculate_prorated_price(monthly_price: int, end_date: datetime, min_charge_days: int = 1) -> tuple[int, int]:
     """Calculate prorated price based on remaining days.
 
@@ -56,9 +62,7 @@ def calculate_prorated_price(monthly_price: int, end_date: datetime, min_charge_
     days_remaining = max(1, math.ceil((end_date - now).total_seconds() / 86400))
     days_to_charge = max(min_charge_days, days_remaining)
 
-    total_price = monthly_price * days_to_charge // 30
-    if monthly_price > 0:
-        total_price = max(100, total_price)  # Минимум 1 рубль
+    total_price = prorated_charge_for_days(monthly_price, days_to_charge)
 
     logger.debug(
         'Расчет пропорциональной цены',

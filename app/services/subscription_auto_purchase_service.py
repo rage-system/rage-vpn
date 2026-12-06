@@ -987,6 +987,8 @@ async def _auto_purchase_tariff(
     if isinstance(provider_payment, PlategaPayment):
         method = PaymentMethod.PLATEGA
     if rage_order:
+        if existing_subscription is not None:
+            await db.refresh(existing_subscription, with_for_update=True)
         if not rage_order.matches(user, tariff, existing_subscription):
             return False
         if isinstance(provider_payment, PlategaPayment):
@@ -1195,6 +1197,7 @@ async def _auto_purchase_tariff(
                 tariff_id=tariff.id,
                 traffic_limit_gb=traffic_limit_gb,
                 device_limit=effective_device_limit,
+                **({'device_term_purchase': True} if settings.RAGE_CHAT_NAVIGATION and not is_daily_tariff else {}),
                 connected_squads=squads,
                 paid_traffic_reset=False,
                 reset_used_traffic=reset_used_traffic,
@@ -1829,6 +1832,7 @@ async def _auto_add_devices(
 
     from app.database.crud.user import lock_user_for_pricing, subtract_user_balance
     from app.database.models import PaymentMethod
+    from app.services.tariff_purchase_devices import uses_rage_device_checkout
     from app.utils.pricing_utils import apply_percentage_discount
 
     devices_to_add = _safe_int(cart_data.get('devices_to_add'))
@@ -1892,6 +1896,11 @@ async def _auto_add_devices(
         from app.database.crud.tariff import get_tariff_by_id
 
         tariff = await get_tariff_by_id(db, subscription.tariff_id)
+
+    if uses_rage_device_checkout(tariff):
+        # Legacy balance carts cannot settle an owner-confirmed Rage device order.
+        await _delete_cart_for_subscription(user.id, cart_data)
+        return False
 
     if tariff and tariff.device_price_kopeks is not None:
         tariff_device_price = tariff.device_price_kopeks

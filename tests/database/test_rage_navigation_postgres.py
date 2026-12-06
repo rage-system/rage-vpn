@@ -739,3 +739,313 @@ async def test_platega_can_requote_after_connection_failure(postgres_database, m
         assert second.status == 'PENDING' and second.platega_transaction_id == 'synthetic-id'
         assert not first.is_paid and not second.is_paid and not await c.db.scalar(select(Transaction.id))
         assert create.await_count == 2
+
+
+@pytest.mark.parametrize(
+    'period,selected,promo,expected',
+    [
+        (30, 2, 0, 249),
+        (30, 3, 0, 369),
+        (90, 3, 0, 999),
+        (180, 4, 50, 1249),
+    ],
+)
+async def test_selected_period_seats_and_paid_expiry(
+    postgres_database, monkeypatch, gateway, period, selected, promo, expected
+):
+    from app.database.models import ImportedDeviceSeat
+
+    async with checkout(postgres_database, monkeypatch) as c:
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        await ensure_payment_method_configs(c.db)
+        tariff = c.sub.tariff
+        tariff.device_limit = 2
+        tariff.max_device_limit = 10
+        tariff.device_price_kopeks = 12000
+        tariff.period_prices = {'30': 24900, '90': 67500, '180': 127500}
+        c.user.promo_offer_discount_percent = promo
+        c.user.promo_offer_discount_expires_at = c.now + timedelta(days=2)
+        await c.db.commit()
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+        screen = await rage.renewal(f'rage:quote:1:{period}:{selected}', tap('test'), c.user, c.db, state)
+        assert any(b.text == '+' for row in screen.rows for b in row)
+        action = button_action(await methods(c, state, screen), 'freekassa_sbp')
+        await rage.renewal(action, tap(action), c.user, c.db, state)
+        [invoice] = list(await c.db.scalars(select(FreekassaPayment)))
+        order_id = invoice.order_id
+        assert invoice.amount_kopeks == expected * 100
+        assert invoice.metadata_json['order']['device_limit'] == selected
+        assert await notify(c.db, order_id, amount=f'{expected}.00')
+        assert await notify(c.db, order_id, amount=f'{expected}.00')
+        sub = await c.db.get(Subscription, 10)
+        assert sub.end_date == c.end + timedelta(days=period)
+        assert sub.device_limit == max(3, selected)
+        seats = (await c.db.scalars(select(ImportedDeviceSeat))).all()
+        if selected == 2:
+            assert [(s.slot, s.expires_at) for s in seats] == [(3, c.end)]
+        elif selected > 3:
+            assert len(seats) == 1 and seats[0].slot == 4
+            assert c.now + timedelta(days=period) <= seats[0].expires_at < sub.end_date
+        else:
+            assert not seats
+        [txn] = list(await c.db.scalars(select(Transaction)))
+        assert txn.amount_kopeks == -expected * 100
+
+
+async def test_rage_seat_expiry_retries_after_panel_failure(postgres_database, monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from app.database.models import ImportedDeviceSeat
+    from app.services.rage_device_terms import settle_device_terms
+    from app.services.remnawave_service import RemnaWaveService
+
+    async with checkout(postgres_database, monkeypatch) as c:
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        c.sub.remnawave_short_uuid = 'test-code'
+        c.db.add(
+            ImportedDeviceSeat(
+                subscription_id=10,
+                slot=3,
+                state='term',
+                expires_at=c.now - timedelta(seconds=1),
+                original_end=c.end,
+                original_limit=3,
+            )
+        )
+        await c.db.commit()
+        owner = SimpleNamespace(
+            id=9001,
+            telegram_id=101,
+            short_uuid='test-code',
+            status=SimpleNamespace(value='ACTIVE'),
+            hwid_device_limit=3,
+            expire_at=c.end,
+        )
+
+        async def patch(pid, *, hwid_device_limit):
+            owner.hwid_device_limit = hwid_device_limit
+            raise TimeoutError
+
+        api = AsyncMock()
+        api.get_user_by_id.return_value = owner
+        api.update_user.side_effect = patch
+        api.get_user_devices_all.return_value = {
+            'total': 3,
+            'devices': [
+                {'userId': 9001, 'hwid': str(i), 'createdAt': (c.now - timedelta(days=i)).isoformat()}
+                for i in (0, 1, 2)
+            ],
+        }
+
+        async def remove(pid, hwid):
+            inventory = api.get_user_devices_all.return_value
+            inventory['devices'] = [row for row in inventory['devices'] if row['hwid'] != hwid]
+            inventory['total'] = len(inventory['devices'])
+            return True
+
+        api.remove_device.side_effect = remove
+
+        @asynccontextmanager
+        async def client(self):
+            yield api
+
+        monkeypatch.setattr(RemnaWaveService, 'get_api_client', client)
+        with pytest.raises(TimeoutError):
+            await settle_device_terms(c.db, 10, c.now)
+        await c.db.rollback()
+        await settle_device_terms(c.db, 10, c.now)
+        await settle_device_terms(c.db, 10, c.now)
+        assert (await c.db.get(Subscription, 10)).device_limit == 2
+        api.update_user.assert_awaited_once()
+        api.remove_device.assert_awaited_once_with(9001, '0')
+        assert not list(await c.db.scalars(select(ImportedDeviceSeat)))
+
+
+async def test_device_rewards_preserve_checkout_discount_and_ignore_replay(postgres_database, monkeypatch, gateway):
+    from app.handlers.rage import device_checkout
+    from app.services.remnawave_retry_queue import remnawave_retry_queue
+
+    async with checkout(postgres_database, monkeypatch) as c:
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        await ensure_payment_method_configs(c.db)
+        tariff = c.sub.tariff
+        tariff.device_limit = 2
+        tariff.device_price_kopeks = 12000
+        c.sub.remnawave_short_uuid = 'test-code'
+        c.user.balance_kopeks = c.user.imported_withdrawal_credit = 10000
+        c.user.promo_offer_discount_percent = 50
+        c.user.promo_offer_discount_expires_at = c.now + timedelta(days=2)
+        await c.db.commit()
+        edit = AsyncMock()
+        monkeypatch.setattr(device_checkout, 'edit_screen', edit)
+        monkeypatch.setattr(device_checkout.user_cart_service, 'get_user_cart', AsyncMock(return_value=None))
+        from unittest.mock import Mock
+
+        queue = Mock()
+        monkeypatch.setattr(remnawave_retry_queue, 'enqueue', queue)
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+        callback = AsyncMock()
+        # Five remaining days, one additional device. A subscription promo is saved for renewal.
+        await device_checkout.show_device_payment(callback, c.db, state, c.user, c.sub, tariff, 4, 2000)
+        action = next(
+            b.callback_data
+            for row in edit.await_args.args[2].inline_keyboard
+            for b in row
+            if b.callback_data and ':rewards:' in b.callback_data
+        )
+        assert '20 ₽' in (await device_checkout.pay_for_devices(action, c.user, c.db, state)).text
+        assert 'устарела' in (await device_checkout.pay_for_devices(action, c.user, c.db, state)).text
+        assert c.sub.device_limit == 4 and c.sub.end_date == c.end
+        assert c.user.balance_kopeks == 8000 and c.user.promo_offer_discount_percent == 50
+        assert (await referral_withdrawal_service.get_referral_balance_stats(c.db, 1))['available_referral'] == 8000
+        assert not list(await c.db.scalars(select(FreekassaPayment)))
+        queue.assert_called_once()
+        gateway.assert_not_awaited()
+
+
+async def test_days_promo_keeps_independent_paid_seat(postgres_database, monkeypatch, gateway):
+    from app.database.models import ImportedDeviceSeat, PromoCode
+    from app.services.promocode_service import PromoCodeService
+
+    async with checkout(postgres_database, monkeypatch) as c:
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        c.sub.tariff.device_limit = 2
+        c.db.add(PromoCode(code='TESTDAYS', type='subscription_days', subscription_days=30, max_uses=10))
+        await c.db.commit()
+        svc = PromoCodeService()
+        monkeypatch.setattr(svc.subscription_service, 'update_remnawave_user', AsyncMock(return_value=True))
+        result = await svc.activate_promocode(c.db, c.user.id, 'TESTDAYS')
+        assert result['success']
+        assert not (await svc.activate_promocode(c.db, c.user.id, 'TESTDAYS'))['success']
+        await c.db.refresh(c.sub)
+        assert c.sub.end_date == c.end + timedelta(days=30) and c.sub.device_limit == 3
+        [seat] = list(await c.db.scalars(select(ImportedDeviceSeat)))
+        assert seat.expires_at == c.end and seat.slot == 3
+        gateway.assert_not_awaited()
+
+
+@pytest.mark.parametrize('first_kind', ['subscription', 'add_devices'])
+async def test_device_invoice_excludes_competing_renewal(postgres_database, monkeypatch, gateway, first_kind):
+    from app.handlers.rage import device_checkout
+
+    async with checkout(postgres_database, monkeypatch) as c:
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        await ensure_payment_method_configs(c.db)
+        c.sub.tariff.device_price_kopeks = 12000
+        c.sub.tariff.device_limit = 2
+        c.sub.remnawave_short_uuid = 'test-code'
+        c.sub.end_date = c.now + timedelta(days=30)
+        await c.db.commit()
+        edit = AsyncMock()
+        monkeypatch.setattr(device_checkout, 'edit_screen', edit)
+        monkeypatch.setattr(device_checkout.user_cart_service, 'get_user_cart', AsyncMock(return_value=None))
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+
+        async def open_renewal():
+            screen = await rage.renewal('rage:quote:1:30:2', tap('test'), c.user, c.db, state)
+            action = button_action(await methods(c, state, screen), 'freekassa_sbp')
+            return await rage.renewal(action, tap(action), c.user, c.db, state)
+
+        async def open_addon():
+            await device_checkout.show_device_payment(AsyncMock(), c.db, state, c.user, c.sub, c.sub.tariff, 4, 12000)
+            action = next(
+                b.callback_data
+                for row in edit.await_args.args[2].inline_keyboard
+                for b in row
+                if b.callback_data and ':freekassa_sbp:' in b.callback_data
+            )
+            return await device_checkout.pay_for_devices(action, c.user, c.db, state)
+
+        first, second = (open_renewal, open_addon) if first_kind == 'subscription' else (open_addon, open_renewal)
+        await first()
+        assert 'уже есть счёт' in (await second()).text
+        [invoice] = list(await c.db.scalars(select(FreekassaPayment)))
+        assert invoice.metadata_json['order']['kind'] == (
+            'paid_renewal' if first_kind == 'subscription' else 'add_devices'
+        )
+        assert c.sub.device_limit == 3
+        gateway.assert_awaited_once()
+
+
+async def test_trial_and_old_add_button_use_same_quote_even_with_funded_wallet(postgres_database, monkeypatch, gateway):
+    from app.database.models import ImportedDeviceSeat
+    from app.handlers.rage import device_checkout
+    from app.handlers.subscription import devices
+    from app.services import subscription_auto_purchase_service as auto
+
+    async with checkout(postgres_database, monkeypatch) as c:
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        await ensure_payment_method_configs(c.db)
+        c.sub.tariff.device_price_kopeks = 12000
+        c.sub.tariff.device_limit = 2
+        c.sub.is_trial = True
+        c.sub.status = 'trial'
+        c.sub.remnawave_short_uuid = 'test-code'
+        c.user.balance_kopeks = c.user.imported_withdrawal_credit = 10000
+        c.db.add(
+            ImportedDeviceSeat(
+                subscription_id=c.sub.id,
+                slot=3,
+                state='active',
+                expires_at=c.end - timedelta(days=1),
+                original_end=c.end,
+                original_limit=3,
+            )
+        )
+        await c.db.commit()
+        state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=101, user_id=101))
+        monkeypatch.setattr(devices, '_resolve_subscription', AsyncMock(return_value=(c.sub, c.sub.id)))
+        callback = AsyncMock()
+        await devices.handle_change_devices(callback, c.user, c.db, state)
+        assert 'Докупить' in callback.message.edit_text.await_args.args[0]
+        edit = AsyncMock()
+        monkeypatch.setattr(device_checkout, 'edit_screen', edit)
+        monkeypatch.setattr(device_checkout.user_cart_service, 'get_user_cart', AsyncMock(return_value=None))
+        from unittest.mock import Mock
+
+        from app.services.remnawave_retry_queue import remnawave_retry_queue
+
+        monkeypatch.setattr(remnawave_retry_queue, 'enqueue', Mock())
+        callback.data = 'add_devices_1'
+        await devices.confirm_add_devices(callback, c.user, c.db, state)
+        assert c.user.balance_kopeks == 10000 and c.sub.device_limit == 3
+        action = next(
+            b.callback_data
+            for row in edit.await_args.args[2].inline_keyboard
+            for b in row
+            if b.callback_data and ':rewards:' in b.callback_data
+        )
+        clear = AsyncMock()
+        monkeypatch.setattr(auto, '_delete_cart_for_subscription', clear)
+        assert not await auto._auto_add_devices(
+            c.db, c.user, dict(subscription_id=c.sub.id, devices_to_add=1, price_kopeks=2000)
+        )
+        clear.assert_awaited_once()
+        assert '20 ₽' in (await device_checkout.pay_for_devices(action, c.user, c.db, state)).text
+        [seat] = list(await c.db.scalars(select(ImportedDeviceSeat)))
+        assert (seat.state, seat.slot, seat.original_limit, seat.expires_at) == (
+            'term',
+            3,
+            4,
+            c.end - timedelta(days=1),
+        )
+        assert c.user.balance_kopeks == 8000 and c.sub.device_limit == 4 and c.sub.end_date == c.end
+        gateway.assert_not_awaited()
+
+
+async def test_trial_conversion_preserves_paid_seat_even_if_base_trial_days_reset(postgres_database, monkeypatch):
+    from app.database.crud.subscription import extend_subscription
+    from app.database.models import ImportedDeviceSeat
+
+    async with checkout(postgres_database, monkeypatch) as c:
+        monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', True)
+        monkeypatch.setattr(settings, 'TARIFF_SWITCH_RESET_FREE_DAYS', True)
+        c.sub.tariff.device_limit = 2
+        c.sub.is_trial = True
+        c.sub.status = 'trial'
+        await c.db.commit()
+        sub = await extend_subscription(c.db, c.sub, 30, tariff_id=1, device_limit=3, device_term_purchase=True)
+        [seat] = list(await c.db.scalars(select(ImportedDeviceSeat)))
+        assert sub.device_limit == 3 and not sub.is_trial
+        assert seat.expires_at == c.end + timedelta(days=30) and seat.expires_at > sub.end_date

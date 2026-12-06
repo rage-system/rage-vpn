@@ -56,6 +56,7 @@ class RageTariffOrder:
     amount: int
     promo_percent: int
     promo_source: str | None
+    previous_device_limit: int | None = None
 
     @classmethod
     def from_quote(cls, token, user, tariff, sub, period, quote):
@@ -72,6 +73,7 @@ class RageTariffOrder:
             quote.pricing.final_total,
             user.promo_offer_discount_percent if discounted else 0,
             user.promo_offer_discount_source if discounted else None,
+            sub.device_limit if sub and not sub.is_trial else None,
         )
 
     @property
@@ -102,7 +104,11 @@ class RageTariffOrder:
                 or (
                     sub.is_trial == (self.kind == 'trial_conversion')
                     and (sub.is_trial or sub.tariff_id in (None, tariff.id))
-                    and (sub.is_trial or sub.device_limit == self.device_limit)
+                    and (
+                        sub.is_trial
+                        or sub.device_limit
+                        == (self.device_limit if self.previous_device_limit is None else self.previous_device_limit)
+                    )
                 )
             )
             and self.traffic_gb == tariff.traffic_limit_gb
@@ -161,6 +167,14 @@ async def payment_options(db, user, amount):
     return options
 
 
+def same_invoice_terms(saved, order):
+    terms = dict(saved or {}, token=order.token)
+    if isinstance(order, RageTariffOrder) and 'previous_device_limit' not in terms:
+        # Legacy renewals could only buy their current limit.
+        terms['previous_device_limit'] = terms.get('device_limit') if terms.get('kind') == 'paid_renewal' else None
+    return terms == asdict(order)
+
+
 async def create_invoice(db, order, user, method):
     """Persist the selected method and agreed terms before contacting its provider."""
     if method.startswith('platega_'):
@@ -181,7 +195,7 @@ async def create_invoice(db, order, user, method):
             and meta.get('payment_method') == method
             and candidate.expires_at
             and candidate.expires_at > datetime.now(UTC)
-            and dict(meta.get('order') or {}, token=order.token) == terms
+            and same_invoice_terms(meta.get('order'), order)
         ):
             return candidate
     payment = await freekassa.create_freekassa_payment(

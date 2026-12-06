@@ -1,5 +1,34 @@
 # Состояние миграции Rage VPN
 
+## Тарифы и срок дополнительных устройств, 6 декабря 2026 года
+
+После `b14316d2` восстановлены периодные цены дополнительных мест и их самостоятельные сроки при досрочном продлении. Решение владельца для нового заказа и продления — два базовых устройства для всех. В обычном тарифе переключатель от 2 до 10 размещён сразу под периодами, сохраняет выбор при смене срока и проверяет границы на сервере. Докупка через текущие и старые кнопки считает оставшиеся сутки отдельно. Новые заказы используют штатную транзакцию Bedolaga и очередь повторной записи в панель. Схема БД уже содержит таблицу для отдельных сроков. [Тарифы и примеры](BUSINESS_LOGIC.md#периодный-тариф-и-дополнительные-места), [сценарии](USER_FLOWS.md).
+
+Проверки выполнялись на изолированном PostgreSQL 16, с фиктивными шлюзами и панелью. Покрыты новая покупка, переход с пробного периода, раннее и позднее продление, увеличение и уменьшение числа мест, промокоды на дни и проценты, округление, отдельная докупка с реферальными средствами, старые кнопки, конкурирующие счета, повторные уведомления и восстановление после потери ответа панели. Для повтора в Bash нужно задать `TEST_DATABASE_URL` на выделенную тестовую БД, которую разрешено очищать.
+
+```bash
+REQUIRE_POSTGRES_TESTS=1 python -m pytest -q -p no:cacheprovider --disable-warnings \
+  tests/database/test_{rage_navigation_postgres,rage_import_postgres,quick_tariff_renewal_postgres,tariff_purchase_devices_postgres,telegram_tariff_renewal_atomic_postgres,reissue_devices_postgres,promocode_panel_failure_postgres,device_quote_proration_postgres,daily_promo_days_postgres,unlimited_device_addons_postgres}.py \
+  tests/handlers/test_{rage_navigation,rage_profile_link,tariff_purchase_device_selection,device_list_hwid,unlimited_device_callbacks,daily_device_policy_pricing_entrypoints}.py \
+  tests/external/test_remnawave_remove_device.py \
+  tests/webserver/test_rage_delivery_origin.py \
+  tests/services/test_{tariff_purchase_devices,tariff_device_arbitrary_periods,gift_purchase_service,promocode_service,combo_promocode,daily_selected_devices_pricing,platega_service}.py \
+  tests/test_{pricing_engine,device_limit_resolution,tariff_promo_group_eligibility}.py \
+  tests/utils/test_{pricing_utils,min_device_limit}.py \
+  tests/cabinet/test_{tariff_purchase_device_quote,device_addon_prorate}.py \
+  tests/services/panel_sync/test_device_limit_enforcement.py
+```
+
+В расширенном прогоне прошёл 831 тест (67 предупреждений). После последних уточнений по переключателю и остатку оплаченного места на триале повторно прошли все 186 тестов четырёх затронутых модулей (35 предупреждений). Две новые проверки вошли во второй прогон. Ruff и проверка пробельных ошибок Git прошли.
+
+```bash
+REQUIRE_POSTGRES_TESTS=1 python -m pytest -q -p no:cacheprovider --disable-warnings \
+  tests/database/test_rage_navigation_postgres.py tests/handlers/test_rage_navigation.py \
+  tests/services/test_tariff_purchase_devices.py tests/services/panel_sync/test_device_limit_enforcement.py
+```
+
+Перед выкладкой проверить обычный тариф в админке: 2 включённых устройства, максимум 10, ставка 120 ₽ за 30 дней и цены из таблицы. После обновления проверить экран тарифа на аккаунте владельца и наблюдать за очередью сверки HWID. Проверка Telegram, банка и панели с действующими учётными данными в этот прогон не входила. Порядок отката при наличии отдельных сроков указан в разделе о дополнительных местах.
+
 ## Возврат ссылок в личный кабинет, 6 декабря 2026 года
 
 В основной бот развёрнут коммит `627ef7da`. Из 365 действующих подписок с импортированным `delivery=false` сверка по БД бота и API панели подтвердила доступный основной профиль у 364. У 65 владельцев подошли несколько профилей. Порядок выбора описан в [правилах показа](PERSONAL_LINKS.md). Архивные флаги сохранены. Сервисы бота, выдачи и приёма платежей прошли проверку здоровья. Обновлялся только контейнер бота.
