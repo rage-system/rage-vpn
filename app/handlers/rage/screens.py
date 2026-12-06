@@ -123,6 +123,8 @@ def home(user):
         detail = sub.status_display if sub else 'Действующей подписки нет.'
         if renewable(user):
             rows.insert(0, [button('🔄 Продлить подписку', 'acct:renew')])
+    if settings.is_admin(user.telegram_id):
+        rows.append([button(texts.MENU_ADMIN, 'admin_panel')])
     return Screen('<b>⚡ RAGE VPN</b>\n\n' + detail, rows, asset)
 
 
@@ -147,7 +149,7 @@ def about(origin):
     )
 
 
-def cabinet(user, invited, rewards, device_count, *, profile_link=None):
+def cabinet(user, invited, rewards, device_count, *, profile_link=None, pending_payment=None):
     sub = user.subscription
     url = profile_link or active_link(sub)
     name = '@' + user.username if user.username else user.full_name
@@ -182,10 +184,12 @@ def cabinet(user, invited, rewards, device_count, *, profile_link=None):
         rows.append([InlineKeyboardButton(text='Моя подписка', copy_text=CopyTextButton(text=url))])
     if renewable(user):
         rows.append([button('🔄 Продлить подписку' if sub else 'Купить подписку', 'acct:renew')])
+    if pending_payment:
+        rows.append([button('Проверить последний счёт', pending_payment)])
     rows.extend([[button('📱 Устройства', 'devices')], [button('🎟 Промокод', 'promo:cabinet')]])
     if settings.is_referral_program_enabled():
         rows.append([button('👥 Реферальная программа', 'acct:referral')])
-    rows.extend([[support()], [button('❓ О сервисе', 'acct:about')], [button('Ещё', 'rage:more')], back('ob:home')])
+    rows.extend([[support()], [button('❓ О сервисе', 'acct:about')], back('ob:home')])
     return Screen(text, rows, 'rage-cabinet.png')
 
 

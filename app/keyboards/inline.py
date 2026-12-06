@@ -95,7 +95,6 @@ async def get_main_menu_keyboard_async(
     *,
     is_moderator: bool = False,
     custom_buttons: list[InlineKeyboardButton] | None = None,
-    extra_features: bool = False,
     user=None,  # Добавляем параметр пользователя для получения данных
 ) -> InlineKeyboardMarkup:
     """
@@ -104,7 +103,7 @@ async def get_main_menu_keyboard_async(
     Если MENU_LAYOUT_ENABLED=True, использует конфигурацию из БД.
     Иначе делегирует в синхронную версию.
     """
-    if settings.RAGE_CHAT_NAVIGATION and user is not None and not extra_features:
+    if settings.RAGE_CHAT_NAVIGATION and user is not None:
         from app.handlers.rage.screens import home
 
         return home(user).markup

@@ -132,7 +132,6 @@ def test_cabinet_preserves_section_and_button_order_and_escapes_data():
         ['acct:referral'],
         ['https://t.me/ragevpnsupport'],
         ['acct:about'],
-        ['rage:more'],
         ['ob:home'],
     ]
     user.subscription.imported_panel_identity['lifetime'] = True
@@ -398,28 +397,64 @@ async def test_deleted_start_denied_before_clear_or_reregistration():
     assert not result.allowed
 
 
-async def test_extras_keep_roles_and_categories(monkeypatch):
-    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
-
-    user, _ = account('active')
-    stock = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [screens.button('Баланс', 'menu_balance')],
-            [screens.button('Администратор', 'admin_panel')],
-            [InlineKeyboardButton(text='Web', web_app=WebAppInfo(url='https://test.invalid'))],
-        ]
+@pytest.mark.parametrize('admin', [False, True])
+@pytest.mark.parametrize('status', [None, 'trial', 'active', 'expired'])
+async def test_admin_entry_on_home_and_retired_more_button(monkeypatch, state, status, admin):
+    user, _ = account(status)
+    monkeypatch.setattr(settings, 'ADMIN_IDS', '101' if admin else '102')
+    keyboard = await menu.build_main_menu_keyboard(user, None)
+    keys = [b.callback_data for row in keyboard.inline_keyboard for b in row]
+    assert keys.count('admin_panel') == int(admin)
+    assert 'rage:more' not in keys
+    assert (await get_main_menu_keyboard_async(None, user=user)) == keyboard
+    assert not {'rage:more', 'admin_panel'}.intersection(
+        b.callback_data for row in screens.cabinet(user, 0, 0, 0).rows for b in row
     )
-    monkeypatch.setattr(navigation, 'build_main_menu_keyboard', AsyncMock(return_value=stock))
-    monkeypatch.setattr(navigation, 'latest_payment_action', AsyncMock(return_value='rage:payment:8'))
-    monkeypatch.setattr(navigation, 'is_gift_enabled', AsyncMock(return_value=True))
-    screen = await navigation.more(user, None)
-    assert actions(screen) == [
-        ['rage:payment:8'],
-        ['admin_panel'],
-        ['subscription_gift'],
-        ['rage:notifications'],
-        ['dashboard'],
+
+    display = AsyncMock()
+    monkeypatch.setattr(navigation, 'edit_screen', display)
+    monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
+    dp = Dispatcher()
+    navigation.register_handlers(dp)
+    await dp.callback_query.trigger(tap('rage:more'), db_user=user, db=None, state=state)
+    assert display.await_args.args[2] == keyboard
+
+
+@pytest.mark.parametrize('admin', [False, True])
+async def test_native_navigation_keeps_its_menu(monkeypatch, admin):
+    from app.keyboards.inline import get_main_menu_keyboard
+
+    monkeypatch.setattr(settings, 'RAGE_CHAT_NAVIGATION', False)
+    monkeypatch.setattr(settings, 'MENU_LAYOUT_ENABLED', False)
+    actual = await get_main_menu_keyboard_async(None, user=account()[0], is_admin=admin)
+    assert actual == get_main_menu_keyboard(is_admin=admin)
+
+
+@pytest.mark.parametrize('pending', [None, 'rage:payment:pg:8'])
+async def test_cabinet_keeps_pending_invoice_access(monkeypatch, state, pending):
+    user, _ = account('active')
+    display = AsyncMock()
+    latest = AsyncMock(return_value=pending)
+    monkeypatch.setattr(navigation, 'get_referral_purchase_counts', AsyncMock(return_value=(0, 0)))
+    monkeypatch.setattr(
+        navigation.referral_withdrawal_service,
+        'get_referral_balance_stats',
+        AsyncMock(return_value={'available_referral': 0}),
+    )
+    monkeypatch.setattr(navigation, 'get_current_devices_count', AsyncMock(return_value=1))
+    monkeypatch.setattr(navigation, 'held_profile_link', AsyncMock(return_value=None))
+    monkeypatch.setattr(navigation, 'latest_payment_action', latest)
+    monkeypatch.setattr(navigation, 'edit_screen', display)
+    monkeypatch.setattr(CallbackQuery, 'answer', AsyncMock())
+    await navigation.navigate(tap('dashboard'), user, None, state)
+    latest.assert_awaited_once_with(None, user.id)
+    invoice_keys = [
+        b.callback_data
+        for row in display.await_args.args[2].inline_keyboard
+        for b in row
+        if b.text == 'Проверить последний счёт'
     ]
+    assert invoice_keys == ([pending] if pending else [])
 
 
 async def test_preferences_preserve_migration_delivery_state(monkeypatch):
@@ -437,6 +472,7 @@ async def test_preferences_preserve_migration_delivery_state(monkeypatch):
         'news_enabled': False,
     }
     assert ['rage:pref:news_enabled:1'] in actions(screen)
+    assert actions(screen)[-1] == ['ob:home']
     assert 'устарела' in (await preferences.preferences('rage:pref:telegram_blocked:0', user, db)).text
 
 

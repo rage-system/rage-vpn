@@ -25,4 +25,4 @@ async def preferences(action, user, db):
     for key, name in CATEGORIES.items():
         enabled = get_user_notification_pref(user, key)
         rows.append([button(('✓ ' if enabled else '○ ') + name, f'rage:pref:{key}:{int(not enabled)}')])
-    return Screen('🔔 <b>Уведомления</b>\n\nВыберите категорию, чтобы изменить настройку.', [*rows, back('rage:more')])
+    return Screen('🔔 <b>Уведомления</b>\n\nВыберите категорию, чтобы изменить настройку.', [*rows, back('ob:home')])

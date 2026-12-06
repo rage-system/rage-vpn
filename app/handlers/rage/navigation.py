@@ -11,11 +11,9 @@ from app.database.crud.referral import get_referral_purchase_counts
 from app.database.crud.tariff import get_tariff_by_id
 from app.database.crud.user import get_user_by_telegram_id
 from app.database.database import AsyncSessionLocal
-from app.handlers.menu import build_main_menu_keyboard
 from app.handlers.subscription.devices import get_current_devices_count
 from app.localization.texts import get_texts
 from app.services.blacklist_service import blacklist_service
-from app.services.gift_purchase_service import is_gift_enabled
 from app.services.rage_profile_link import held_profile_link
 from app.services.referral_service import referral_payment_reward
 from app.services.referral_withdrawal_service import referral_withdrawal_service
@@ -133,36 +131,6 @@ async def invite(query: types.InlineQuery):
     await query.answer(results, is_personal=True, cache_time=0)
 
 
-async def more(user, db):
-    keyboard = await build_main_menu_keyboard(user, db, extra_features=True)
-    primary = {
-        'menu_balance',
-        'balance_topup',
-        'menu_trial',
-        'menu_referrals',
-        'menu_promocode',
-        'subscription_connect',
-        'back_to_menu',
-    }
-    primary.update(PURCHASE_ENTRIES)
-    if not screens.renewable(user):
-        primary.update({'return_to_saved_cart', 'subscription_resume_checkout'})
-    link = screens.active_link(user.subscription)
-    rows = [
-        [b for b in row if b.callback_data not in primary and not b.web_app and not (link and b.url == link)]
-        for row in keyboard.inline_keyboard
-    ]
-    if await is_gift_enabled(db) and not any(b.callback_data == 'subscription_gift' for row in rows for b in row):
-        rows.append([button('Подарить подписку', 'subscription_gift')])
-    latest = await latest_payment_action(db, user.id)
-    if latest:
-        rows.insert(0, [button('Проверить последний счёт', latest)])
-    return Screen(
-        '⚡ <b>Ещё</b>\n\nВыберите раздел.',
-        [*filter(None, rows), [button('Уведомления', 'rage:notifications')], back()],
-    )
-
-
 async def navigate(callback, db_user, db, state):
     message = callback.message
     if (
@@ -181,7 +149,7 @@ async def navigate(callback, db_user, db, state):
     if await state.get_state() == PromoCodeStates.waiting_for_code.state:
         await state.clear()
     sub = db_user.subscription
-    if action in {'menu', 'ob:home', 'cancel'}:
+    if action in {'menu', 'ob:home', 'cancel', 'rage:more'}:
         await state.clear()
         screen = screens.home(db_user)
     elif action in {'dashboard', 'profile'}:
@@ -190,7 +158,12 @@ async def navigate(callback, db_user, db, state):
         wallet = await referral_withdrawal_service.get_referral_balance_stats(db, db_user.id)
         count = await get_current_devices_count(db_user, sub) if sub else '—'
         screen = screens.cabinet(
-            db_user, invited, wallet['available_referral'], count, profile_link=await held_profile_link(db, db_user)
+            db_user,
+            invited,
+            wallet['available_referral'],
+            count,
+            profile_link=await held_profile_link(db, db_user),
+            pending_payment=await latest_payment_action(db, db_user.id),
         )
     elif action in {'about', 'ob:about', 'acct:about', 'lte', 'phone', 'privacy'}:
         screen = screens.about('dashboard' if action == 'acct:about' else 'ob:home')
@@ -233,8 +206,6 @@ async def navigate(callback, db_user, db, state):
             screen = stale()
     elif action in PURCHASE_ENTRIES or action == 'balance_topup' or action.startswith('topup_'):
         screen = await renewal('acct:renew', callback, db_user, db, state)
-    elif action == 'rage:more':
-        screen = await more(db_user, db)
     elif action == 'rage:ref_details':
         from app.handlers.referral import show_referral_info
 

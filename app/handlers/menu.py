@@ -176,9 +176,9 @@ def _build_group_discount_lines(group: PromoGroup, texts, language: str) -> list
     return lines
 
 
-async def build_main_menu_keyboard(db_user: User, db: AsyncSession, *, extra_features: bool = False):
+async def build_main_menu_keyboard(db_user: User, db: AsyncSession):
     """Клавиатура главного меню: show_main_menu, handle_back_to_menu и живое меню (live_menu_service)."""
-    if settings.RAGE_CHAT_NAVIGATION and not extra_features:
+    if settings.RAGE_CHAT_NAVIGATION:
         from app.handlers.rage.screens import home
 
         return home(db_user).markup
@@ -212,7 +212,6 @@ async def build_main_menu_keyboard(db_user: User, db: AsyncSession, *, extra_fea
 
     keyboard = await get_main_menu_keyboard_async(
         db=db,
-        extra_features=extra_features,
         user=db_user,
         language=db_user.language,
         is_admin=is_admin,
