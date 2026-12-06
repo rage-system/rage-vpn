@@ -139,6 +139,51 @@ def test_cabinet_preserves_section_and_button_order_and_escapes_data():
     assert ['acct:renew'] not in actions(screens.cabinet(user, 8, 0, '—'))
 
 
+@pytest.mark.parametrize('imported', [False, True])
+def test_expired_cabinet_keeps_the_same_copy_link_after_renewal(imported):
+    user, _ = account('active')
+    sub = user.subscription
+    user.remnawave_id = sub.remnawave_id
+    if imported:
+        sub.imported_panel_identity.update(id=sub.remnawave_id, public_code='original-public-code')
+    else:
+        sub.imported_panel_identity = None
+    original = screens.active_link(sub)
+    sub.end_date = datetime.now(UTC) - timedelta(days=7)
+    screen = screens.cabinet(user, 0, 0, 0, profile_link='https://invalid.test/reserve')
+    assert original in screen.text and 'Срок истёк' in screen.text
+    assert screen.rows[0][0].copy_text.text == original
+    assert ['acct:renew'] in actions(screen)
+    assert screens.active_link(sub) is None
+    assert original not in screens.connection('connect', sub).text
+    sub.end_date = datetime.now(UTC) + timedelta(days=30)
+    assert screens.active_link(sub) == original
+
+
+@pytest.mark.parametrize('change', ['owner', 'panel_id', 'short_code', 'public_code', 'sync', 'delivery', 'restricted'])
+def test_expired_cabinet_hides_unverified_links(change):
+    user, _ = account('expired')
+    sub = user.subscription
+    user.remnawave_id = sub.remnawave_id
+    pin = sub.imported_panel_identity
+    pin.update(id=sub.remnawave_id, public_code='personal-code')
+    if change == 'owner':
+        user.remnawave_id = 99
+    elif change == 'panel_id':
+        pin['id'] = 99
+    elif change == 'short_code':
+        sub.remnawave_short_uuid = 'changed'
+    elif change == 'public_code':
+        del pin['public_code']
+    elif change == 'restricted':
+        user.restriction_subscription = True
+    else:
+        pin[change] = False
+    screen = screens.cabinet(user, 0, 0, 0, profile_link='https://invalid.test/reserve')
+    assert 'Нет доступной ссылки' in screen.text and 'reserve' not in screen.text
+    assert not any(b.copy_text for row in screen.rows for b in row)
+
+
 @pytest.mark.parametrize(('platform', 'client'), [(p, c) for p, clients in screens.AVAILABLE.items() for c in clients])
 def test_platform_install_guide_and_back(platform, client):
     sub = account('trial')[0].subscription

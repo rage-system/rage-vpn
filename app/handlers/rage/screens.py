@@ -11,7 +11,11 @@ from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMa
 from app.config import settings
 from app.localization.texts import get_texts
 from app.utils.formatters import format_days_declension
-from app.utils.subscription_utils import get_display_subscription_link, imported_panel_write_blocked
+from app.utils.subscription_utils import (
+    get_display_subscription_link,
+    get_expired_cabinet_link,
+    imported_panel_write_blocked,
+)
 
 from .brand import GUIDES, START_VIDEO
 
@@ -151,7 +155,8 @@ def about(origin):
 
 def cabinet(user, invited, rewards, device_count, *, profile_link=None, pending_payment=None):
     sub = user.subscription
-    url = profile_link or active_link(sub)
+    expired = sub is not None and sub.actual_status == 'expired'
+    url = get_expired_cabinet_link(user) if expired else profile_link or active_link(sub)
     name = '@' + user.username if user.username else user.full_name
     text = (
         f'👨‍💻 <b>Профиль:</b>\n<blockquote>👤 <b>Имя:</b> {escape(name or "—")}\n'
@@ -167,7 +172,7 @@ def cabinet(user, invited, rewards, device_count, *, profile_link=None, pending_
         text += (
             f'\n\n📋 <b>Информация о тарифе:</b>\n<blockquote>💎 <b>Тариф:</b> {escape(tariff)}\n'
             f'📱 <b>Устройства (HWID):</b> {device_count}/{limit}\n{status}</blockquote>\n\n'
-            f'🔄 <b>Срок действия:</b> {"Бессрочно" if lifetime(sub) else expiry(sub.end_date)}'
+            f'🔄 <b>{"Срок истёк" if expired else "Срок действия"}:</b> {"Бессрочно" if lifetime(sub) else expiry(sub.end_date)}'
         )
     else:
         text += '\nТариф не выбран.'

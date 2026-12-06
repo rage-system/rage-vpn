@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.database.models import Subscription
+from app.database.models import Subscription, User
 
 
 logger = structlog.get_logger(__name__)
@@ -75,13 +75,41 @@ def imported_panel_write_blocked(subscription: Subscription | None) -> bool:
 def get_display_subscription_link(subscription: Subscription | None) -> str | None:
     if not subscription:
         return None
+    if settings.RAGE_CHAT_NAVIGATION and subscription.actual_status not in {'trial', 'active'}:
+        return None
+    return _subscription_link(subscription)
 
+
+def get_expired_cabinet_link(user: User) -> str | None:
+    sub = user.subscription
+    if (
+        not settings.RAGE_CHAT_NAVIGATION
+        or user.status != 'active'
+        or user.restriction_subscription
+        or not sub
+        or sub.actual_status != 'expired'
+        or sub.user_id != user.id
+        or not sub.remnawave_id
+        or (not settings.is_multi_tariff_enabled() and sub.remnawave_id != user.remnawave_id)
+    ):
+        return None
+    identity = sub.imported_panel_identity
+    if identity is not None and (
+        not isinstance(identity, dict)
+        or identity.get('id') != sub.remnawave_id
+        or identity.get('delivery') is not True
+        or not identity.get('public_code')
+        or imported_panel_write_blocked(sub)
+    ):
+        return None
+    return _subscription_link(sub)
+
+
+def _subscription_link(subscription: Subscription) -> str | None:
     identity = getattr(subscription, 'imported_panel_identity', None)
     if settings.RAGE_CHAT_NAVIGATION:
         code = subscription.remnawave_short_uuid
-        if subscription.actual_status not in {'trial', 'active'} or not re.fullmatch(
-            r'[A-Za-z0-9_-]{1,128}', code or ''
-        ):
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', code or ''):
             return None
         if identity is None:
             return f'{settings.RAGE_SUBSCRIPTION_ORIGIN}/api/sub/{code}'
