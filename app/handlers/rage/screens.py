@@ -147,9 +147,9 @@ def about(origin):
     )
 
 
-def cabinet(user, invited, rewards, device_count):
+def cabinet(user, invited, rewards, device_count, *, profile_link=None):
     sub = user.subscription
-    url = active_link(sub)
+    url = profile_link or active_link(sub)
     name = '@' + user.username if user.username else user.full_name
     text = (
         f'👨‍💻 <b>Профиль:</b>\n<blockquote>👤 <b>Имя:</b> {escape(name or "—")}\n'
@@ -178,7 +178,7 @@ def cabinet(user, invited, rewards, device_count):
         if user.promo_offer_discount_expires_at:
             text += ' · до ' + expiry(user.promo_offer_discount_expires_at)
     rows = []
-    if url and (sub.imported_panel_identity is None or sub.imported_panel_identity.get('public_code')):
+    if url and (profile_link or sub.imported_panel_identity is None or sub.imported_panel_identity.get('public_code')):
         rows.append([InlineKeyboardButton(text='Моя подписка', copy_text=CopyTextButton(text=url))])
     if renewable(user):
         rows.append([button('🔄 Продлить подписку' if sub else 'Купить подписку', 'acct:renew')])
@@ -215,8 +215,8 @@ INSTALL = {
 }
 
 
-def connection(action, sub):
-    url = active_link(sub)
+def connection(action, sub, *, profile_link=None):
+    url = profile_link or active_link(sub)
     if not url:
         return Screen('Ссылка для подключения сейчас недоступна. Проверьте подписку в кабинете.', [[support()], back()])
     parts = action.split(':')

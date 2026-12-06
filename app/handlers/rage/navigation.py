@@ -16,6 +16,7 @@ from app.handlers.subscription.devices import get_current_devices_count
 from app.localization.texts import get_texts
 from app.services.blacklist_service import blacklist_service
 from app.services.gift_purchase_service import is_gift_enabled
+from app.services.rage_profile_link import held_profile_link
 from app.services.referral_service import referral_payment_reward
 from app.services.referral_withdrawal_service import referral_withdrawal_service
 from app.services.user_cart_service import user_cart_service
@@ -188,7 +189,9 @@ async def navigate(callback, db_user, db, state):
         invited, _ = await get_referral_purchase_counts(db, db_user.id)
         wallet = await referral_withdrawal_service.get_referral_balance_stats(db, db_user.id)
         count = await get_current_devices_count(db_user, sub) if sub else '—'
-        screen = screens.cabinet(db_user, invited, wallet['available_referral'], count)
+        screen = screens.cabinet(
+            db_user, invited, wallet['available_referral'], count, profile_link=await held_profile_link(db, db_user)
+        )
     elif action in {'about', 'ob:about', 'acct:about', 'lte', 'phone', 'privacy'}:
         screen = screens.about('dashboard' if action == 'acct:about' else 'ob:home')
         if action == 'phone':
@@ -280,7 +283,11 @@ async def navigate(callback, db_user, db, state):
     elif action in {'subscription_connect', 'connect', 'ob:devices'} or action.startswith(
         ('ob:apps:', 'ob:install:', 'ob:guide:', 'ob:done:', 'acct:add:')
     ):
-        screen = screens.connection('connect' if action.startswith('acct:add:') else action, sub)
+        screen = screens.connection(
+            'connect' if action.startswith('acct:add:') else action,
+            sub,
+            profile_link=await held_profile_link(db, db_user),
+        )
     elif action in {'rn:noop', 'rn:d:+', 'rn:d:-'} or action.startswith('rn:p:'):
         # The previous form belongs to another checkout. Show the current catalogue and price.
         screen = await renewal('acct:renew', callback, db_user, db, state)

@@ -8,6 +8,7 @@ from secrets import token_hex
 from app.database.crud.user_device_alias import get_aliases_for_user
 from app.services.rage_delivery import NATIVE_HWID, Unavailable, device_key as delivery_key
 from app.services.rage_device_names import display_name, observed_names, short_code
+from app.services.rage_profile_link import held_profile_link
 from app.services.remnawave_service import RemnaWaveService
 from app.utils.fsm_selection import mutate_fsm_if_current
 
@@ -84,9 +85,10 @@ async def device_screen(action, user, state, db):
     lines = [f'<b>📱 Устройства</b>\n\nЛимит по тарифу: {limit}\nПодключено (HWID): {count}']
     lines.extend(f'{i}. {escape(label(item))}' for i, item in enumerate(items[:10], 1))
     rows = []
-    if active_link(sub):
+    managed_link = active_link(sub)
+    if managed_link or await held_profile_link(db, user):
         rows.append([button('Подключить устройство', 'connect')])
-        if items:
+        if items and managed_link:
             rows.append([button('Удалить устройство', 'acct:remove')])
     tariff = sub.tariff
     if (
