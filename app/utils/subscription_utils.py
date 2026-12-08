@@ -105,6 +105,10 @@ def get_expired_cabinet_link(user: User) -> str | None:
     return _subscription_link(sub)
 
 
+def imported_subscription_url(code: str) -> str:
+    return 'https://sub.vpnrage.ru/api/sub/' + code
+
+
 def _subscription_link(subscription: Subscription) -> str | None:
     identity = getattr(subscription, 'imported_panel_identity', None)
     if settings.RAGE_CHAT_NAVIGATION:
@@ -125,7 +129,7 @@ def _subscription_link(subscription: Subscription) -> str | None:
         public_code = identity.get('public_code', identity['short_uuid'])
         if not isinstance(public_code, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', public_code):
             return None
-        return 'https://sub.vpnrage.ru/api/sub/' + public_code
+        return imported_subscription_url(public_code)
     base_link = getattr(subscription, 'subscription_url', None)
 
     if settings.is_happ_cryptolink_mode():

@@ -44,7 +44,7 @@ from datetime import UTC, datetime, timedelta
 import structlog
 
 from app.database.models import SubscriptionStatus
-from app.utils.subscription_utils import coerce_panel_device_limit
+from app.utils.subscription_utils import coerce_panel_device_limit, imported_subscription_url
 from app.utils.timezone import panel_datetime_to_utc
 
 
@@ -359,7 +359,7 @@ def project_onto_subscription(
         if not imported['sync'] or (snapshot.short_uuid and snapshot.short_uuid != imported['short_uuid']):
             return changed
         snapshot = replace(
-            snapshot, subscription_url='https://sub.vpnrage.ru/api/sub/' + imported['short_uuid'], crypto_link=None
+            snapshot, subscription_url=imported_subscription_url(imported['short_uuid']), crypto_link=None
         )
         if imported['review_expiry']:
             policy = replace(policy, takes_date=False)

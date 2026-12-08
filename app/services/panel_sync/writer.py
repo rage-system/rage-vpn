@@ -35,7 +35,7 @@ from app.services.panel_sync.identity import (
     user_panel_id_is_free_for,
 )
 from app.services.panel_sync.payload import PanelPayload, build_panel_payload
-from app.utils.subscription_utils import imported_panel_write_blocked
+from app.utils.subscription_utils import imported_panel_write_blocked, imported_subscription_url
 
 
 logger = structlog.get_logger(__name__)
@@ -526,7 +526,7 @@ async def _record_identity(
         short_uuid = getattr(panel_user, 'short_uuid', None)
         if replace_stale or panel_user_id != imported['id'] or (short_uuid and short_uuid != imported['short_uuid']):
             raise RemnaWaveAPIError('Imported panel identity differs from the verified account')
-        subscription.subscription_url = 'https://sub.vpnrage.ru/api/sub/' + imported['short_uuid']
+        subscription.subscription_url = imported_subscription_url(imported['short_uuid'])
         return
 
     if replace_stale:

@@ -86,10 +86,6 @@ async def revoke_subscription(
             detail='Failed to reissue subscription',
         )
 
-    # Update cooldown timestamp
-    subscription.last_revoke_at = datetime.now(UTC)
-    await db.commit()
-
     logger.info(
         'Subscription revoked via cabinet API',
         user_id=user.id,

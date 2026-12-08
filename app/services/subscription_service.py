@@ -34,7 +34,10 @@ from app.services.panel_sync import (
     resolve_panel_user_tag,
 )
 from app.services.panel_sync.writer import DeviceLimitReconciliationError
+from app.services.rage_delivery import CODE, reserve_reissue_code
 from app.utils.subscription_utils import (
+    imported_panel_write_blocked,
+    imported_subscription_url,
     resolve_hwid_device_limit_for_payload,
 )
 
@@ -1116,6 +1119,18 @@ class SubscriptionService:
         self, db: AsyncSession, subscription: Subscription
     ) -> SubscriptionReissueResult | None:
         try:
+            # Serialize panel rotations and refresh the identity seen by the calling screen.
+            await db.refresh(
+                subscription,
+                attribute_names=['last_revoke_at', 'remnawave_id', 'remnawave_short_uuid', 'imported_panel_identity'],
+                with_for_update=True,
+            )
+            if (
+                subscription.last_revoke_at
+                and (datetime.now(UTC) - subscription.last_revoke_at).total_seconds()
+                < settings.SUBSCRIPTION_REVOKE_COOLDOWN_SECONDS
+            ):
+                return None
             user = await get_user_by_id(db, subscription.user_id)
             if not user:
                 return None
@@ -1133,15 +1148,54 @@ class SubscriptionService:
             if not revoke_id:
                 return None
 
-            async with self.get_api_client() as api:
-                updated_user = await api.revoke_user_subscription(revoke_id)
-                if not updated_user.subscription_url:
-                    logger.error('Panel reissue response has no subscription URL', subscription_id=subscription.id)
-                    return None
+            pin = subscription.imported_panel_identity
+            if pin is not None and (
+                not isinstance(pin, dict)
+                or imported_panel_write_blocked(subscription)
+                or pin.get('delivery') is not True
+                or revoke_id != pin.get('id')
+                or revoke_id != subscription.remnawave_id
+                or not CODE.fullmatch(subscription.remnawave_short_uuid or '')
+                or subscription.remnawave_short_uuid != pin.get('short_uuid')
+            ):
+                return None
 
+            enrolled = bool(pin and pin.get('public_code'))
+            new_code = await reserve_reissue_code(db, subscription) if enrolled else None
+            async with self.get_api_client() as api:
+                if enrolled:
+                    try:
+                        updated_user = await api.revoke_user_subscription(revoke_id, new_short_uuid=new_code)
+                    except Exception:
+                        # The panel may have rotated the link before the response was lost.
+                        updated_user = await api.get_user_by_id(revoke_id, enrich_happ_links=False)
+                        if not updated_user or updated_user.short_uuid != new_code:
+                            raise
+                else:
+                    updated_user = await api.revoke_user_subscription(revoke_id)
+                if not updated_user.subscription_url or not CODE.fullmatch(updated_user.short_uuid or ''):
+                    raise ValueError('Panel reissue response has no usable subscription link')
+                if pin is not None:
+                    if updated_user.id != revoke_id or updated_user.telegram_id != user.telegram_id:
+                        raise ValueError('Panel reissue returned a different owner')
+                    if enrolled and updated_user.short_uuid != new_code:
+                        raise ValueError('Panel did not confirm the requested short code')
+                    pin = dict(pin, short_uuid=updated_user.short_uuid)
+                    if enrolled:
+                        pin['public_code'] = new_code
+                    subscription.imported_panel_identity = pin
+
+                subscription.last_revoke_at = datetime.now(UTC)
                 subscription.remnawave_short_uuid = updated_user.short_uuid
-                subscription.subscription_url = updated_user.subscription_url
-                subscription.subscription_crypto_link = updated_user.happ_crypto_link
+                url = (
+                    imported_subscription_url(updated_user.short_uuid)
+                    if pin is not None
+                    else updated_user.subscription_url
+                )
+                subscription.subscription_url = url
+                subscription.subscription_crypto_link = (
+                    updated_user.happ_crypto_link if url == updated_user.subscription_url else None
+                )
                 await db.commit()
 
                 # Revoking credentials does not remove HWID registrations. The
@@ -1153,10 +1207,11 @@ class SubscriptionService:
                     devices_reset = False
 
                 logger.info('✅ Обновлена ссылка подписки', _format_user_log=self._format_user_log(user))
-                return SubscriptionReissueResult(updated_user.subscription_url, bool(devices_reset))
+                return SubscriptionReissueResult(url, bool(devices_reset))
 
         except Exception as e:
-            logger.error('Ошибка обновления ссылки подписки', error=e)
+            await db.rollback()
+            logger.error('Ошибка обновления ссылки подписки', error_type=type(e).__name__)
             return None
 
     async def get_subscription_info(self, short_uuid: str) -> dict | None:

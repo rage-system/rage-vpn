@@ -210,7 +210,7 @@ async def migrate(args):
                 'target connection changed',
             )
             require(
-                await conn.scalar(text('SELECT version_num FROM alembic_version')) == '0145',
+                await conn.scalar(text('SELECT version_num FROM alembic_version')) in ('0145', '0146'),
                 'incorrect Bedolaga revision',
             )
             actual = set(

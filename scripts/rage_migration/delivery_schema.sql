@@ -6,9 +6,10 @@ CREATE TABLE IF NOT EXISTS rage_delivery.aliases (
     code_hash text PRIMARY KEY CHECK (code_hash ~ '^[0-9a-f]{64}$'),
     subscription_id integer NOT NULL REFERENCES public.subscriptions(id) ON DELETE CASCADE,
     panel_id bigint NOT NULL CHECK (panel_id > 0),
-    enabled boolean NOT NULL,
-    UNIQUE (panel_id)
+    enabled boolean NOT NULL
 );
+-- Keep retired hashes so the proxy can deny old URLs even in passthrough mode.
+CREATE UNIQUE INDEX IF NOT EXISTS rage_delivery_enabled_panel ON rage_delivery.aliases(panel_id) WHERE enabled;
 CREATE INDEX IF NOT EXISTS rage_delivery_alias_subscription ON rage_delivery.aliases(subscription_id);
 -- Guard a previously unusable manager URL before granting its first native groups.
 CREATE TABLE IF NOT EXISTS rage_delivery.guards (

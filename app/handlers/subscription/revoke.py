@@ -242,10 +242,6 @@ async def confirm_subscription_revoke(
         )
         return
 
-    # Update cooldown timestamp
-    subscription.last_revoke_at = datetime.now(UTC)
-    await db.commit()
-
     logger.info(
         'Subscription revoked successfully',
         user_id=db_user.id,

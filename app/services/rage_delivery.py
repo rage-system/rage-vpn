@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import secrets
 from datetime import UTC, datetime
 
 from sqlalchemy import text
@@ -52,6 +53,34 @@ class LimitReached(Exception):
 
 def code_hash(code):
     return hashlib.sha256(code.encode()).hexdigest()
+
+
+async def reserve_reissue_code(db, subscription):
+    """Stage a replacement for an enrolled owner before asking the panel to rotate credentials."""
+    code = secrets.token_urlsafe(12)
+    params = {
+        'sid': subscription.id,
+        'owner': subscription.remnawave_id,
+        'old': code_hash(subscription.remnawave_short_uuid),
+        'new': code_hash(code),
+        'public': code_hash(subscription.imported_panel_identity['public_code']),
+    }
+    eligible = await db.scalar(
+        text("""SELECT EXISTS(SELECT FROM rage_delivery.aliases WHERE subscription_id=:sid AND enabled
+                    AND panel_id=:owner AND code_hash=:old)
+                AND EXISTS(SELECT FROM rage_delivery.aliases WHERE subscription_id=:sid AND enabled AND code_hash=:public)
+                AND NOT EXISTS(SELECT FROM rage_delivery.guards WHERE subscription_id=:sid OR code_hash=:new)"""),
+        params,
+    )
+    if not eligible:
+        raise Unavailable
+    await db.execute(
+        text('UPDATE rage_delivery.aliases SET enabled=false WHERE subscription_id=:sid AND enabled'), params
+    )
+    await db.execute(text('INSERT INTO rage_delivery.aliases VALUES (:new,:sid,:owner,true)'), params)
+    # Requests using the retired links cannot finish their pending registrations.
+    await db.execute(text('DELETE FROM rage_delivery.pending_devices WHERE subscription_id=:sid'), params)
+    return code
 
 
 def device_key(value):
